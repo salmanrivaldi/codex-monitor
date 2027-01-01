@@ -5,6 +5,45 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+pub unsafe fn is_shell_surface(window: HWND, taskbar: HWND) -> bool {
+    if window.is_null() { return false; }
+    if window == taskbar || (!taskbar.is_null() && IsChild(taskbar, window) != 0)
+        || window == GetShellWindow()
+    {
+        return true;
+    }
+    let mut class_name = [0u16; 128];
+    let length = GetClassNameW(window, class_name.as_mut_ptr(), class_name.len() as i32);
+    let class_name = String::from_utf16_lossy(&class_name[..length.max(0) as usize]);
+    if matches!(class_name.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman"
+        | "WorkerW" | "XamlExplorerHostIslandWindow" | "ControlCenterWindow"
+        | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland")
+    {
+        return true;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(window, &mut pid);
+    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if process.is_null() { return false; }
+    let mut image = [0u16; 1024];
+    let mut length = image.len() as u32;
+    let found = QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut length);
+    CloseHandle(process);
+    if found == 0 { return false; }
+    let path = String::from_utf16_lossy(&image[..length as usize]);
+    let name = path.rsplit('\\').next().unwrap_or("");
+    ["explorer.exe", "ShellExperienceHost.exe", "StartMenuExperienceHost.exe",
+        "SearchHost.exe", "ShellHost.exe", "sihost.exe"]
+        .iter().any(|shell| name.eq_ignore_ascii_case(shell))
+}
+
+pub unsafe fn taskbar_is_exposed(taskbar: HWND, bar: RECT) -> bool {
+    if taskbar.is_null() || bar.right <= bar.left || bar.bottom <= bar.top { return false; }
+    let y = bar.top + (bar.bottom - bar.top) / 2;
+    [bar.left + 12, bar.left + (bar.right - bar.left) / 2, bar.right - 12]
+        .into_iter().any(|x| is_shell_surface(WindowFromPoint(POINT { x, y }), taskbar))
+}
+
 struct TaskbarSpace {
     bar: RECT,
     left: i32,
@@ -51,10 +90,10 @@ pub unsafe fn available_right(taskbar: HWND, bar: RECT, left: i32, right: i32, r
     (space.right, space.traffic_bounds)
 }
 
-pub unsafe fn raise_if_behind(window: HWND, taskbar: HWND, x: i32, y: i32) {
+pub unsafe fn raise_if_behind(window: HWND, taskbar: HWND, x: i32, y: i32, shell_active: bool) {
     let hit = WindowFromPoint(POINT { x, y });
-    if hit == taskbar || IsChild(taskbar, hit) != 0 {
+    if IsWindowVisible(window) == 0 || (hit != window && (hit == taskbar || IsChild(taskbar, hit) != 0 || shell_active)) {
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
 }
