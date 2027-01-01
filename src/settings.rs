@@ -40,14 +40,14 @@ unsafe fn show_tab(window: HWND, display: bool) {
 #[derive(Clone, Copy)]
 pub struct Settings {
     pub size: usize,
-    pub position: usize,
+    pub right_spacing: usize,
     pub light: bool,
     pub weight: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { size: 9, position: 0, light: false, weight: 2 }
+        Self { size: 9, right_spacing: 2, light: false, weight: 2 }
     }
 }
 
@@ -62,7 +62,9 @@ impl Settings {
         let Some(data) = data else { return Self::default() };
         Self {
             size: data["fontPoints"].as_u64().unwrap_or(9).clamp(7, 15) as usize,
-            position: data["position"].as_u64().unwrap_or(0).min(5) as usize,
+            right_spacing: data["rightSpacingPx"].as_u64()
+                .unwrap_or_else(|| 2 + 48 * data["position"].as_u64().unwrap_or(0).min(5))
+                .min(240) as usize,
             light: data["light"].as_bool().unwrap_or(false),
             weight: if data["fontPoints"].is_number() {
                 data["weight"].as_u64().unwrap_or(2).min(2) as usize
@@ -77,7 +79,7 @@ impl Settings {
         fs::create_dir_all(path.parent().unwrap())?;
         let temporary = path.with_extension("tmp");
         fs::write(&temporary, json!({
-            "fontPoints": self.size, "position": self.position, "light": self.light, "weight": self.weight
+            "fontPoints": self.size, "rightSpacingPx": self.right_spacing, "light": self.light, "weight": self.weight
         }).to_string())?;
         fs::rename(temporary, path)
     }
@@ -87,7 +89,7 @@ impl Settings {
     }
 
     pub fn offset(self) -> i32 {
-        [0, 48, 96, 144, 192, 240][self.position]
+        self.right_spacing as i32
     }
 
     pub fn weight(self) -> i32 {
@@ -145,9 +147,20 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
                     SetFocus(GetDlgItem(window, SIZE as i32));
                     return 0;
                 }
+                let mut valid = 0;
+                let spacing = GetDlgItemInt(window, OFFSET as i32, &mut valid, 0);
+                if valid == 0 || spacing > 240 {
+                    let tabs = GetDlgItem(window, TABS as i32);
+                    SendMessageW(tabs, TCM_SETCURSEL, 1, 0);
+                    show_tab(window, true);
+                    MessageBoxW(window, wide("Enter a right spacing between 0 and 240 px.").as_ptr(),
+                        wide("Codex Monitor Settings").as_ptr(), MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(window, OFFSET as i32));
+                    return 0;
+                }
                 let settings = Settings {
                     size: size as usize,
-                    position: choice(window, OFFSET),
+                    right_spacing: spacing as usize,
                     light: choice(window, THEME) == 1,
                     weight: choice(window, WEIGHT),
                 };
@@ -169,7 +182,7 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
             CANCEL => { DestroyWindow(window); }
             RESET => {
                 SetDlgItemInt(window, SIZE as i32, 9, 0);
-                set_choice(window, OFFSET, 0);
+                SetDlgItemInt(window, OFFSET as i32, 2, 0);
                 set_choice(window, THEME, 0);
                 set_choice(window, WEIGHT, 2);
             }
@@ -249,8 +262,6 @@ pub unsafe fn open(owner: HWND) {
     for (label, label_id, id, options, selected, y) in [
         ("Text weight", WEIGHT_LABEL, WEIGHT, &["Regular", "Medium", "Bold"][..], settings.weight, 148),
         ("Text tone", THEME_LABEL, THEME, &["Dark taskbar", "Light taskbar"][..], usize::from(settings.light), 184),
-        ("Right offset", OFFSET_LABEL, OFFSET,
-            &["Default", "48 px", "96 px", "144 px", "192 px", "240 px"][..], settings.position, 112),
     ] {
         control("STATIC", label, 0, label_id, 34, y + 4, 145, 24);
         let combo = control("COMBOBOX", "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
@@ -260,7 +271,13 @@ pub unsafe fn open(owner: HWND) {
         }
         set_choice(window, id, selected);
     }
-    control("STATIC", "Adjust the distance from the right edge.", 0, DISPLAY_HINT, 34, 152, 360, 24);
+    control("STATIC", "Right spacing (px)", 0, OFFSET_LABEL, 34, 116, 150, 24);
+    let spacing_edit = control("EDIT", "", WS_BORDER | WS_TABSTOP | ES_NUMBER as u32 | ES_AUTOHSCROLL as u32,
+        OFFSET, 188, 112, 90, 27);
+    SendMessageW(spacing_edit, 0x00C5, 3, 0);
+    SetDlgItemInt(window, OFFSET as i32, settings.right_spacing as u32, 0);
+    control("STATIC", "0–240 px", 0, 0, 288, 116, 90, 24);
+    control("STATIC", "Distance from the system tray at 100% scaling.", 0, DISPLAY_HINT, 34, 152, 380, 24);
     show_tab(window, false);
     control("BUTTON", "Defaults", WS_TABSTOP, RESET, 22, 274, 94, 32);
     control("BUTTON", "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 150, 274, 80, 32);
