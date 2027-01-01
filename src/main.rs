@@ -3,6 +3,7 @@
 mod usage;
 mod settings;
 mod taskbar;
+mod render;
 
 use std::{
     cell::RefCell,
@@ -91,7 +92,10 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     info.cbSize = size_of::<MONITORINFO>() as u32;
     let mut foreground: RECT = zeroed();
     let active = GetForegroundWindow();
+    let mut active_pid = 0;
+    GetWindowThreadProcessId(active, &mut active_pid);
     let full_screen = !active.is_null() && active != window && active != taskbar
+        && active != GetShellWindow() && active_pid != std::process::id()
         && GetWindowRect(active, &mut foreground) != 0
         && GetMonitorInfoW(monitor, &mut info) != 0
         && foreground.left == info.rcMonitor.left && foreground.top == info.rcMonitor.top
@@ -133,60 +137,6 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     }
 }
 
-unsafe fn paint(window: HWND) {
-    let mut paint: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(window, &mut paint);
-    let mut rect: RECT = zeroed();
-    GetClientRect(window, &mut rect);
-    let settings = APP.with(|state| state.borrow().as_ref().unwrap().settings);
-    let brush = CreateSolidBrush(0x00FF00FF);
-    FillRect(dc, &rect, brush);
-    DeleteObject(brush);
-    let dpi = GetDpiForWindow(window).max(96) as i32;
-    let row_height = rect.bottom / 2;
-    let font_size = (settings.font_size() * dpi / 96).min((row_height - 2).max(1));
-    let font = CreateFontW(-font_size, 0, 0, 0, settings.weight(), 0, 0, 0,
-        1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
-    let previous = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, if settings.light { 0x00282623 } else { 0x00F7F5F2 });
-    APP.with(|state| {
-        let state = state.borrow();
-        let Some(app) = state.as_ref() else { return };
-        for (index, (label, period)) in [("5 Hour", app.usage.five_hour), ("Weekly", app.usage.weekly)].into_iter().enumerate() {
-            let text = wide(&format!("{label}   "));
-            let mut row = RECT {
-                left: 8 * dpi / 96, top: row_height * index as i32,
-                right: rect.right - 4, bottom: row_height * (index as i32 + 1),
-            };
-            DrawTextW(dc, text.as_ptr(), -1, &mut row,
-                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-            let mut extent: windows_sys::Win32::Foundation::SIZE = zeroed();
-            GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent);
-            row.left += extent.cx;
-            let color = match period.remaining {
-                Some(0..=20) => 0x004B4BFF,
-                Some(21..=50) => 0x0026BFFF,
-                Some(_) => 0x0064D66A,
-                None => 0x00F7F5F2,
-            };
-            SetTextColor(dc, color);
-            let remaining = wide(&percent(period));
-            DrawTextW(dc, remaining.as_ptr(), -1, &mut row, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-            GetTextExtentPoint32W(dc, remaining.as_ptr(), (remaining.len() - 1) as i32, &mut extent);
-            row.left += extent.cx;
-            SetTextColor(dc, if settings.light { 0x00282623 } else { 0x00F7F5F2 });
-            DrawTextW(dc, wide(&format!(" · {}", time_left(period))).as_ptr(), -1, &mut row,
-                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-        }
-    });
-    if !previous.is_null() {
-        SelectObject(dc, previous);
-    }
-    DeleteObject(font);
-    EndPaint(window, &paint);
-}
-
 unsafe fn details(window: HWND) {
     let usage = APP.with(|state| state.borrow().as_ref().unwrap().usage.clone());
     let format_period = |label, period| format!(
@@ -213,9 +163,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                     update_position(window, app);
                 }
             });
-            InvalidateRect(window, null(), 0);
+            APP.with(|state| { if let Some(app) = state.borrow().as_ref() { if app.positioned.is_some() { render::refresh(window, app); } } });
         }
-        WM_PAINT => paint(window),
+        WM_PAINT => { ValidateRect(window, null()); }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_LBUTTONUP => details(window),
         settings::OPEN_SETTINGS => settings::open(window),
@@ -282,7 +232,7 @@ fn main() {
                 wide("Codex usage").as_ptr(), MB_OK | MB_ICONERROR);
             return;
         }
-        SetLayeredWindowAttributes(window, 0x00FF00FF, 0, LWA_COLORKEY);
+
         std::thread::spawn(move || usage::run(send));
         SetTimer(window, 1, 1_000, None);
         SendMessageW(window, WM_TIMER, 1, 0);
@@ -290,7 +240,7 @@ fn main() {
             settings::open(window);
         }
         let mut message: MSG = zeroed();
-        let settings_class = wide("CodexTaskbarSettings");
+        let settings_class = wide("CodexMonitorSettings");
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             let dialog = FindWindowW(settings_class.as_ptr(), null());
             if !dialog.is_null() && IsDialogMessageW(dialog, &message) != 0 {
