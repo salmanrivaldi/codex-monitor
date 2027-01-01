@@ -8,7 +8,7 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{
     Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
 }};
 
-use crate::{wide, APP};
+use crate::{datetime::Format, wide, APP};
 
 pub const OPEN_SETTINGS: u32 = WM_APP + 1;
 const SIZE: usize = 101;
@@ -26,13 +26,34 @@ const WEIGHT_LABEL: usize = 203;
 const THEME_LABEL: usize = 204;
 const OFFSET_LABEL: usize = 205;
 const DISPLAY_HINT: usize = 206;
+const OFFSET_RANGE: usize = 207;
+const FORMAT_LABEL: usize = 310;
+const FORMAT_CONTROL: usize = 410;
+const PREVIEW: usize = 420;
+const PREVIEW_LABEL: usize = 421;
+const FORMAT_FIELDS: [(&str, &[&str]); 10] = [
+    ("Date order", &["Day / Month / Year", "Month / Day / Year", "Year / Month / Day"]),
+    ("Month display", &["Full name", "Short name", "Numeric"]),
+    ("Numeric date separator", &["Slash (/)", "Dot (.)", "Hyphen (-)"]),
+    ("Year display", &["Four digits", "Two digits", "Hidden"]),
+    ("Weekday", &["Full name", "Short name", "Hidden"]),
+    ("Clock", &["24-hour", "12-hour (AM/PM)"]),
+    ("Time separator", &["Dot (.)", "Colon (:)"]),
+    ("Time precision", &["Minutes", "Seconds"]),
+    ("Time zone", &["Windows local time", "UTC"]),
+    ("Date number padding", &["No leading zeros", "Leading zeros"]),
+];
 
-unsafe fn show_tab(window: HWND, display: bool) {
+unsafe fn show_tab(window: HWND, selected: usize) {
     for id in [SIZE, SIZE_LABEL, SIZE_HINT, WEIGHT, WEIGHT_LABEL, THEME, THEME_LABEL] {
-        ShowWindow(GetDlgItem(window, id as i32), if display { SW_HIDE } else { SW_SHOW });
+        ShowWindow(GetDlgItem(window, id as i32), if selected == 0 { SW_SHOW } else { SW_HIDE });
     }
-    for id in [OFFSET, OFFSET_LABEL, DISPLAY_HINT] {
-        ShowWindow(GetDlgItem(window, id as i32), if display { SW_SHOW } else { SW_HIDE });
+    for id in [OFFSET, OFFSET_LABEL, DISPLAY_HINT, OFFSET_RANGE] {
+        ShowWindow(GetDlgItem(window, id as i32), if selected == 1 { SW_SHOW } else { SW_HIDE });
+    }
+    for id in (FORMAT_LABEL..FORMAT_LABEL + 10).chain(FORMAT_CONTROL..FORMAT_CONTROL + 10)
+        .chain([PREVIEW, PREVIEW_LABEL]) {
+        ShowWindow(GetDlgItem(window, id as i32), if selected == 2 { SW_SHOW } else { SW_HIDE });
     }
     InvalidateRect(window, null(), 1);
 }
@@ -43,11 +64,12 @@ pub struct Settings {
     pub right_spacing: usize,
     pub light: bool,
     pub weight: usize,
+    pub date_time: Format,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { size: 9, right_spacing: 2, light: false, weight: 2 }
+        Self { size: 9, right_spacing: 2, light: false, weight: 2, date_time: Format::default() }
     }
 }
 
@@ -66,6 +88,7 @@ impl Settings {
                 .unwrap_or_else(|| 2 + 48 * data["position"].as_u64().unwrap_or(0).min(5))
                 .min(240) as usize,
             light: data["light"].as_bool().unwrap_or(false),
+            date_time: Format::load(&data["dateTime"]),
             weight: if data["fontPoints"].is_number() {
                 data["weight"].as_u64().unwrap_or(2).min(2) as usize
             } else {
@@ -79,7 +102,8 @@ impl Settings {
         fs::create_dir_all(path.parent().unwrap())?;
         let temporary = path.with_extension("tmp");
         fs::write(&temporary, json!({
-            "fontPoints": self.size, "rightSpacingPx": self.right_spacing, "light": self.light, "weight": self.weight
+            "fontPoints": self.size, "rightSpacingPx": self.right_spacing, "light": self.light,
+            "weight": self.weight, "dateTime": self.date_time.to_json()
         }).to_string())?;
         fs::rename(temporary, path)
     }
@@ -105,13 +129,22 @@ unsafe fn choice(window: HWND, id: usize) -> usize {
     SendMessageW(GetDlgItem(window, id as i32), CB_GETCURSEL, 0, 0).max(0) as usize
 }
 
+unsafe fn format_choices(window: HWND) -> Format {
+    Format(std::array::from_fn(|i| choice(window, FORMAT_CONTROL + i).min(crate::datetime::MAX[i])))
+}
+
+unsafe fn preview_format(window: HWND) {
+    let preview = format!("Example: {}", format_choices(window).example());
+    SetWindowTextW(GetDlgItem(window, PREVIEW as i32), wide(&preview).as_ptr());
+}
+
 unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == WM_NOTIFY && l != 0 {
         let notification = &*(l as *const NMHDR);
         if notification.idFrom == TABS && notification.code == TCN_SELCHANGE {
             let tab = GetDlgItem(window, TABS as i32);
             let selected = SendMessageW(tab, TCM_GETCURSEL, 0, 0);
-            show_tab(window, selected == 1);
+            show_tab(window, selected as usize);
             return 0;
         }
     }
@@ -137,6 +170,11 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
         if !font.is_null() { DeleteObject(font); }
     }
     if message == WM_COMMAND {
+        let id = w & 0xffff;
+        if (FORMAT_CONTROL..FORMAT_CONTROL + 10).contains(&id) && (w >> 16) == CBN_SELCHANGE as usize {
+            preview_format(window);
+            return 0;
+        }
         match w & 0xffff {
             SAVE | APPLY => {
                 let close = w & 0xffff == SAVE;
@@ -152,7 +190,7 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
                 if valid == 0 || spacing > 240 {
                     let tabs = GetDlgItem(window, TABS as i32);
                     SendMessageW(tabs, TCM_SETCURSEL, 1, 0);
-                    show_tab(window, true);
+                    show_tab(window, 1);
                     MessageBoxW(window, wide("Enter a right spacing between 0 and 240 px.").as_ptr(),
                         wide("Codex Monitor Settings").as_ptr(), MB_OK | MB_ICONWARNING);
                     SetFocus(GetDlgItem(window, OFFSET as i32));
@@ -163,6 +201,7 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
                     right_spacing: spacing as usize,
                     light: choice(window, THEME) == 1,
                     weight: choice(window, WEIGHT),
+                    date_time: format_choices(window),
                 };
                 if settings.save().is_err() {
                     MessageBoxW(window, wide("Could not save settings.").as_ptr(),
@@ -185,6 +224,8 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
                 SetDlgItemInt(window, OFFSET as i32, 2, 0);
                 set_choice(window, THEME, 0);
                 set_choice(window, WEIGHT, 2);
+                for i in 0..10 { set_choice(window, FORMAT_CONTROL + i, Format::default().0[i]); }
+                preview_format(window);
             }
             _ => return DefWindowProcW(window, message, w, l),
         }
@@ -218,7 +259,7 @@ pub unsafe fn open(owner: HWND) {
     let scale = |n| n * GetDpiForWindow(owner).max(96) as i32 / 96;
     let window = CreateWindowExW(WS_EX_CONTROLPARENT, class_name.as_ptr(), wide("Codex Monitor Settings").as_ptr(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT,
-        scale(460), scale(385), owner, null_mut(), instance, null());
+        scale(460), scale(490), owner, null_mut(), instance, null());
     if window.is_null() {
         show_error(owner, GetLastError());
         return;
@@ -246,8 +287,8 @@ pub unsafe fn open(owner: HWND) {
     SendMessageW(heading, WM_SETFONT, heading_font as WPARAM, 1);
     SetPropW(window, wide("CodexMonitorHeadingFont").as_ptr(), heading_font);
     control("STATIC", "Configure the taskbar indicator.", 0, 0, 22, 42, 400, 22);
-    let tabs = control("SysTabControl32", "", WS_TABSTOP, TABS, 18, 70, 410, 190);
-    for (index, name) in ["Appearance", "Display"].into_iter().enumerate() {
+    let tabs = control("SysTabControl32", "", WS_TABSTOP, TABS, 18, 70, 410, 300);
+    for (index, name) in ["Appearance", "Display", "Date and time"].into_iter().enumerate() {
         let mut name = wide(name);
         let item = TCITEMW { mask: TCIF_TEXT, pszText: name.as_mut_ptr(), ..std::mem::zeroed() };
         SendMessageW(tabs, TCM_INSERTITEMW, index, &item as *const TCITEMW as LPARAM);
@@ -276,13 +317,27 @@ pub unsafe fn open(owner: HWND) {
         OFFSET, 188, 112, 90, 27);
     SendMessageW(spacing_edit, 0x00C5, 3, 0);
     SetDlgItemInt(window, OFFSET as i32, settings.right_spacing as u32, 0);
-    control("STATIC", "0–240 px", 0, 0, 288, 116, 90, 24);
+    control("STATIC", "0–240 px", 0, OFFSET_RANGE, 288, 116, 90, 24);
     control("STATIC", "Distance from the system tray at 100% scaling.", 0, DISPLAY_HINT, 34, 152, 380, 24);
-    show_tab(window, false);
-    control("BUTTON", "Defaults", WS_TABSTOP, RESET, 22, 274, 94, 32);
-    control("BUTTON", "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 150, 274, 80, 32);
-    control("BUTTON", "Cancel", WS_TABSTOP, CANCEL, 240, 274, 80, 32);
-    control("BUTTON", "Apply", WS_TABSTOP, APPLY, 330, 274, 88, 32);
+    for (i, (label, options)) in FORMAT_FIELDS.iter().enumerate() {
+        let x = if i % 2 == 0 { 34 } else { 230 };
+        let y = 101 + (i / 2) as i32 * 44;
+        control("STATIC", label, 0, FORMAT_LABEL + i, x, y, 180, 17);
+        let combo = control("COMBOBOX", "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
+            FORMAT_CONTROL + i, x, y + 17, 178, 150);
+        for option in *options {
+            SendMessageW(combo, CB_ADDSTRING, 0, wide(option).as_ptr() as LPARAM);
+        }
+        set_choice(window, FORMAT_CONTROL + i, settings.date_time.0[i]);
+    }
+    control("STATIC", "Live preview · January 1, 2027 at midnight", 0, PREVIEW_LABEL, 34, 323, 370, 18);
+    control("STATIC", "", 0, PREVIEW, 34, 341, 382, 22);
+    preview_format(window);
+    show_tab(window, 0);
+    control("BUTTON", "Defaults", WS_TABSTOP, RESET, 22, 388, 94, 32);
+    control("BUTTON", "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 150, 388, 80, 32);
+    control("BUTTON", "Cancel", WS_TABSTOP, CANCEL, 240, 388, 80, 32);
+    control("BUTTON", "Apply", WS_TABSTOP, APPLY, 330, 388, 88, 32);
     ShowWindow(window, SW_SHOWNORMAL);
     SetForegroundWindow(window);
     SetFocus(GetDlgItem(window, SIZE as i32));
