@@ -5,6 +5,7 @@ mod settings;
 mod taskbar;
 mod render;
 mod tooltip;
+mod datetime;
 
 use std::{
     cell::RefCell,
@@ -62,7 +63,7 @@ fn percent(period: Period) -> String {
     period.remaining.map_or_else(|| "—".into(), |p| format!("{p}%"))
 }
 
-fn reset_at(period: Period) -> String {
+fn reset_at(period: Period, format: datetime::Format) -> String {
     let Some(unix) = period.reset else { return "—".into() };
     let Some(ticks) = unix.checked_add(11_644_473_600).and_then(|n| n.checked_mul(10_000_000)) else {
         return "—".into();
@@ -74,18 +75,10 @@ fn reset_at(period: Period) -> String {
     unsafe {
         let mut utc: SYSTEMTIME = zeroed();
         let mut local: SYSTEMTIME = zeroed();
-        if FileTimeToSystemTime(&filetime, &mut utc) == 0
-            || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0
-        {
-            return "—".into();
-        }
-        let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-            .get(local.wDayOfWeek as usize).unwrap_or(&"");
-        let month = ["January", "February", "March", "April", "May", "June", "July", "August",
-            "September", "October", "November", "December"]
-            .get(local.wMonth.saturating_sub(1) as usize).unwrap_or(&"");
-        format!("{day}, {} {month} {} · {:02}.{:02}",
-            local.wDay, local.wYear, local.wHour, local.wMinute)
+        if FileTimeToSystemTime(&filetime, &mut utc) == 0 { return "—".into(); }
+        if format.utc() { return format.render(&utc); }
+        if SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 { return "—".into(); }
+        format.render(&local)
     }
 }
 
@@ -175,7 +168,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                 let mut state = state.borrow_mut();
                 if let Some(app) = state.as_mut() {
                     if let Some(tooltip) = app.tooltip.as_mut() {
-                        tooltip.update(&app.usage);
+                        tooltip.update(&app.usage, app.settings.date_time);
                     }
                 }
             });
