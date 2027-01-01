@@ -37,6 +37,7 @@ struct App {
     missing_bar_since: Option<Instant>,
     traffic_bounds: Option<(HWND, RECT)>,
     input: HWND,
+    mouse_buttons: u16,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -203,12 +204,41 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                     taskbar::restore_topmost(window);
                     if changed || IsWindowVisible(window) == 0 { render::refresh(window, app); }
                 }
+                // Keep the full-size input surface above the color-keyed text.
+                // Windows passes color-keyed pixels through to the taskbar.
+                if !app.input.is_null() && IsWindowVisible(window) != 0 {
+                    SetWindowPos(app.input, HWND_TOPMOST, 0, 0, 0, 0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
             });
         }
         WM_TIMER if w == 2 => {
             APP.with(|state| {
-                if let Some(tooltip) = state.borrow_mut().as_mut().and_then(|app| app.tooltip.as_mut()) {
-                    tooltip.poll();
+                let mut state = state.borrow_mut();
+                if let Some(app) = state.as_mut() {
+                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+                    let buttons = ((GetAsyncKeyState(VK_LBUTTON as i32) as u16 >> 15) & 1)
+                        | (((GetAsyncKeyState(VK_RBUTTON as i32) as u16 >> 15) & 1) << 1);
+                    let pressed = buttons & !app.mouse_buttons;
+                    app.mouse_buttons = buttons;
+                    if let Some((x, y, width, height)) = app.positioned {
+                        let mut point: POINT = zeroed();
+                        if pressed != 0 && GetCursorPos(&mut point) != 0
+                            && point.x >= x && point.x < x + width && point.y >= y && point.y < y + height
+                        {
+                            let hit = WindowFromPoint(point);
+                            let bar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+                            if !bar.is_null() && (hit == bar || IsChild(bar, hit) != 0) {
+                                if pressed & 1 != 0 {
+                                    PostMessageW(window, WM_LBUTTONDOWN, 0, 0);
+                                } else {
+                                    let coords = ((point.y as u16 as u32) << 16) | point.x as u16 as u32;
+                                    PostMessageW(window, WM_CONTEXTMENU, window as usize, coords as isize);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(tooltip) = app.tooltip.as_mut() { tooltip.poll(); }
                 }
             });
         }
@@ -325,7 +355,7 @@ fn main() {
     APP.with(|state| *state.borrow_mut() = Some(App {
         updates, usage: Usage { status: Some("Loading Codex usage…"), ..Usage::default() },
         positioned: None, settings: settings::Settings::load(), tooltip: None,
-        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None, input: null_mut(),
+        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None, input: null_mut(), mouse_buttons: 0,
     }));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
