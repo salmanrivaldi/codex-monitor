@@ -1,7 +1,7 @@
 use std::{mem::zeroed, ptr::{null, null_mut}, time::{Duration, Instant}};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
-    Graphics::Gdi::*,
+    Graphics::{Gdi::*, Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE}},
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
@@ -100,12 +100,15 @@ impl Tooltip {
     pub unsafe fn new(owner: HWND) -> Option<Self> {
         let instance = GetModuleHandleW(null());
         let class_name = wide("CodexMonitorTooltip");
-        let class = WNDCLASSW { style: CS_DROPSHADOW, lpfnWndProc: Some(tooltip_proc), hInstance: instance,
+        let class = WNDCLASSW { lpfnWndProc: Some(tooltip_proc), hInstance: instance,
             lpszClassName: class_name.as_ptr(), ..zeroed() };
         RegisterClassW(&class);
         let window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             class_name.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, owner, null_mut(), instance, null());
         if window.is_null() { return None; }
+        let no_border = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR as u32,
+            &no_border as *const u32 as _, size_of::<u32>() as u32);
         let mut usage = Box::new(Usage::default());
         SetWindowLongPtrW(window, GWLP_USERDATA, (&mut *usage as *mut Usage) as isize);
         Some(Self { window, owner, usage, entered: None, visible: false })
@@ -145,7 +148,18 @@ impl Tooltip {
 
     pub unsafe fn hide(&mut self) {
         self.entered = None;
-        if self.visible { ShowWindow(self.window, SW_HIDE); self.visible = false; }
+        if self.visible {
+            let mut bounds: RECT = zeroed();
+            let have_bounds = GetWindowRect(self.window, &mut bounds) != 0;
+            ShowWindow(self.window, SW_HIDE);
+            self.visible = false;
+            if have_bounds {
+                let desktop = GetDesktopWindow();
+                MapWindowPoints(null_mut(), desktop, &mut bounds as *mut RECT as *mut POINT, 2);
+                RedrawWindow(desktop, &bounds, null_mut(),
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+            }
+        }
     }
 
     pub unsafe fn close(self) { DestroyWindow(self.window); }
