@@ -118,9 +118,11 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     } else {
         bar.right - scale(250)
     };
-    let x = bar.left + scale(60 + app.settings.offset());
+    let right_limit = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
+        width + scale(8 + app.settings.offset()));
+    let x = (right_limit - width - scale(8 + app.settings.offset())).max(bar.left + scale(60));
     let y = bar.top + (bar.bottom - bar.top - height) / 2;
-    if x + width > tray_left || height < 22 {
+    if x + width > right_limit || height < 22 {
         ShowWindow(window, SW_HIDE);
         app.positioned = None;
     } else if app.positioned != Some((x, y, width, height)) {
@@ -169,12 +171,12 @@ unsafe fn paint(window: HWND) {
                 None => 0x00F7F5F2,
             };
             SetTextColor(dc, color);
-            let remaining = wide(&format!("{} · ", percent(period)));
+            let remaining = wide(&percent(period));
             DrawTextW(dc, remaining.as_ptr(), -1, &mut row, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             GetTextExtentPoint32W(dc, remaining.as_ptr(), (remaining.len() - 1) as i32, &mut extent);
             row.left += extent.cx;
             SetTextColor(dc, if settings.light { 0x00282623 } else { 0x00F7F5F2 });
-            DrawTextW(dc, wide(&time_left(period)).as_ptr(), -1, &mut row,
+            DrawTextW(dc, wide(&format!(" · {}", time_left(period))).as_ptr(), -1, &mut row,
                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
     });
