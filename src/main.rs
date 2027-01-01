@@ -35,7 +35,8 @@ struct App {
     last_foreground: HWND,
     shell_flyout: bool,
     missing_bar_since: Option<Instant>,
-    traffic_bounds: Option<(RECT, Instant)>,
+    traffic_bounds: Option<(HWND, RECT)>,
+    input: HWND,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -123,6 +124,7 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     }
     if !bar_known || full_screen {
         ShowWindow(window, SW_HIDE);
+        ShowWindow(app.input, SW_HIDE);
         app.positioned = None;
         return;
     }
@@ -146,42 +148,39 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         bar.right - scale(250)
     };
     let detected = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left);
-    if let Some(rect) = detected {
-        app.traffic_bounds = Some((rect, Instant::now()));
-    } else if shell_active {
-        if let Some((rect, _)) = app.traffic_bounds {
-            app.traffic_bounds = Some((rect, Instant::now()));
-        }
-    } else if app.traffic_bounds.is_some_and(|(_, seen)| !shell_active && seen.elapsed().as_secs() > 5) {
-        app.traffic_bounds = None;
+    if detected.is_some() || app.traffic_bounds.is_some_and(|(handle, _)| IsWindow(handle) == 0) {
+        app.traffic_bounds = detected;
     }
     // Quick Settings can briefly hide TrafficMonitor's window from enumeration.
     // Keep its last position while the shell panel is open.
-    let traffic_bounds = app.traffic_bounds.map(|(rect, _)| rect)
+    let traffic_bounds = app.traffic_bounds.map(|(_, rect)| rect)
         .filter(|rect| rect.left > bar.left && rect.left < tray_left
             && rect.top >= bar.top - 4 && rect.bottom <= bar.bottom + 4);
     let right_limit = traffic_bounds.map_or(tray_left, |rect| rect.left);
     let gap = scale(app.settings.offset());
-    let x = match traffic_bounds {
-        Some(rect) if rect.right + gap + width <= tray_left => tray_left - width - gap,
-        _ => right_limit - width - gap,
-    }.max(bar.left + scale(60));
-    let right_limit = match traffic_bounds {
-        Some(rect) if x >= rect.right => tray_left,
-        _ => right_limit,
-    };
+    let x = (right_limit - width - gap).max(bar.left + scale(60));
     let (y, height) = match traffic_bounds {
         Some(rect) => (rect.top, rect.bottom - rect.top),
         None => (bar.top, bar.bottom - bar.top),
     };
     if x + width > right_limit || height < 22 {
         ShowWindow(window, SW_HIDE);
+        ShowWindow(app.input, SW_HIDE);
         app.positioned = None;
     } else if app.positioned != Some((x, y, width, height)) {
         let mut point = POINT { x, y };
         if embedded { ScreenToClient(taskbar, &mut point); }
         SetWindowPos(window, if embedded { HWND_TOP } else { HWND_TOPMOST },
             point.x, point.y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if !app.input.is_null() {
+            if embedded && GetAncestor(app.input, GA_PARENT) != taskbar {
+                SetParent(app.input, taskbar);
+            }
+            let input_embedded = GetAncestor(app.input, GA_PARENT) == taskbar;
+            let (input_x, input_y) = if input_embedded { (point.x, point.y) } else { (x, y) };
+            SetWindowPos(app.input, if embedded == input_embedded { window } else { HWND_TOPMOST },
+                input_x, input_y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
         app.positioned = Some((x, y, width, height));
     } else if !embedded {
         taskbar::raise_if_behind(window, taskbar, x + width / 2, y + height / 2, shell_active);
@@ -242,16 +241,27 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
         WM_PAINT => { render::paint(window); }
         WM_ERASEBKGND => return 1,
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_RBUTTONUP => {
+            let mut point: POINT = zeroed();
+            if GetCursorPos(&mut point) != 0 {
+                let coords = ((point.y as u16 as u32) << 16) | point.x as u16 as u32;
+                PostMessageW(window, WM_CONTEXTMENU, window as usize, coords as isize);
+            }
+        }
         WM_LBUTTONDOWN => {
+            APP.with(|state| {
+                if let Some(tooltip) = state.borrow_mut().as_mut().and_then(|app| app.tooltip.as_mut()) {
+                    tooltip.show_now();
+                }
+            });
+        }
+        settings::OPEN_SETTINGS => settings::open(window),
+        WM_CONTEXTMENU => {
             APP.with(|state| {
                 if let Some(tooltip) = state.borrow_mut().as_mut().and_then(|app| app.tooltip.as_mut()) {
                     tooltip.hide();
                 }
             });
-            settings::open(window);
-        }
-        settings::OPEN_SETTINGS => settings::open(window),
-        WM_CONTEXTMENU => {
             let menu = CreatePopupMenu();
             if !menu.is_null() {
                 AppendMenuW(menu, MF_STRING, 2, wide("Settings").as_ptr());
@@ -271,6 +281,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
             }
         }
         WM_DESTROY => {
+            let input = APP.with(|state| state.borrow().as_ref().map_or(null_mut(), |app| app.input));
+            if !input.is_null() { DestroyWindow(input); }
             KillTimer(window, 1);
             KillTimer(window, 2);
             KillTimer(window, 3);
@@ -283,12 +295,44 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
     0
 }
 
+unsafe extern "system" fn input_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_LBUTTONDOWN | WM_RBUTTONUP => {
+            let indicator = GetWindowLongPtrW(window, GWLP_USERDATA) as HWND;
+            PostMessageW(indicator, message, w, l);
+            0
+        }
+        _ => DefWindowProcW(window, message, w, l),
+    }
+}
+
+unsafe fn create_input_window(instance: HWND, indicator: HWND) -> HWND {
+    let name = wide("CodexMonitorInput");
+    RegisterClassW(&WNDCLASSW {
+        hInstance: instance,
+        lpszClassName: name.as_ptr(),
+        lpfnWndProc: Some(input_proc),
+        hCursor: LoadCursorW(null_mut(), IDC_HAND),
+        hbrBackground: GetStockObject(BLACK_BRUSH) as _,
+        ..zeroed()
+    });
+    let input = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        name.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
+    if !input.is_null() {
+        // Alpha zero makes a layered window click-through.
+        SetLayeredWindowAttributes(input, 0, 1, LWA_ALPHA);
+        SetWindowLongPtrW(input, GWLP_USERDATA, indicator as isize);
+    }
+    input
+}
+
 fn main() {
     let (send, updates) = mpsc::channel();
     APP.with(|state| *state.borrow_mut() = Some(App {
         updates, usage: Usage { status: Some("Loading Codex usage…"), ..Usage::default() },
         positioned: None, settings: settings::Settings::load(), tooltip: None,
-        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None,
+        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None, input: null_mut(),
     }));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -322,12 +366,18 @@ fn main() {
             return;
         }
         SetLayeredWindowAttributes(window, 0x00010101, 255, LWA_COLORKEY);
+        let input = create_input_window(instance, window);
         let no_border = windows_sys::Win32::Graphics::Dwm::DWMWA_COLOR_NONE;
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(window,
             windows_sys::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR as u32,
             &no_border as *const u32 as _, size_of::<u32>() as u32);
-        let tooltip = tooltip::Tooltip::new(window);
-        APP.with(|state| state.borrow_mut().as_mut().unwrap().tooltip = tooltip);
+        let tooltip = tooltip::Tooltip::new(window, input);
+        APP.with(|state| {
+            let mut state = state.borrow_mut();
+            let app = state.as_mut().unwrap();
+            app.input = input;
+            app.tooltip = tooltip;
+        });
 
         std::thread::spawn(move || usage::run(send));
         SetTimer(window, 1, 1_000, None);
