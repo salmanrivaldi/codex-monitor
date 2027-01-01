@@ -5,7 +5,7 @@
 [Setup]
 AppId={{2A3C96EB-78FB-4EF1-B3D3-F4589A09F1E9}
 AppName=Codex Monitor
-AppVersion=0.6.1
+AppVersion=0.6.2
 DefaultDirName={localappdata}\Programs\Codex Taskbar
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
