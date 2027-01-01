@@ -79,10 +79,13 @@ fn reset_at(period: Period) -> String {
         {
             return "—".into();
         }
-        let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+        let day = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"]
             .get(local.wDayOfWeek as usize).unwrap_or(&"");
-        format!("{day}, {:02}/{:02}/{} at {:02}:{:02}",
-            local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute)
+        let month = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus",
+            "September", "Oktober", "November", "Desember"]
+            .get(local.wMonth.saturating_sub(1) as usize).unwrap_or(&"");
+        format!("{day}, {} {month} {} pukul {:02}.{:02}",
+            local.wDay, local.wYear, local.wHour, local.wMinute)
     }
 }
 
@@ -113,7 +116,7 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     }
     let dpi = GetDpiForWindow(taskbar).max(96) as i32;
     let scale = |n| n * dpi / 96;
-    let width = scale(app.settings.overlay_width());
+    let width = render::preferred_width(window, app, dpi, bar.bottom - bar.top);
     let tray = FindWindowExW(taskbar, null_mut(), wide("TrayNotifyWnd").as_ptr(), null());
     let mut tray_rect: RECT = zeroed();
     let tray_left = if !tray.is_null() && GetWindowRect(tray, &mut tray_rect) != 0
@@ -124,8 +127,8 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         bar.right - scale(250)
     };
     let (right_limit, traffic_bounds) = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
-        width + scale(8 + app.settings.offset()));
-    let gap = scale(8 + app.settings.offset());
+        width + scale(2 + app.settings.offset()));
+    let gap = scale(2 + app.settings.offset());
     let x = match traffic_bounds {
         Some(rect) if rect.right + gap + width <= tray_left => tray_left - width - gap,
         _ => right_limit - width - gap,
@@ -147,16 +150,6 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     } else {
         taskbar::raise_if_behind(window, taskbar, x + width / 2, y + height / 2);
     }
-}
-
-fn hover_details(usage: &Usage) -> String {
-    let period = |label, value| format!("{label}: {} remaining\nResets in {} · {}",
-        percent(value), time_left(value), reset_at(value));
-    let mut text = format!("{}\n\n{}", period("5 Hour", usage.five_hour), period("Weekly", usage.weekly));
-    if let Some(status) = usage.status {
-        text.push_str(&format!("\n\n{status}"));
-    }
-    text
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -181,9 +174,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
             APP.with(|state| {
                 let mut state = state.borrow_mut();
                 if let Some(app) = state.as_mut() {
-                    let text = hover_details(&app.usage);
                     if let Some(tooltip) = app.tooltip.as_mut() {
-                        tooltip.update(text);
+                        tooltip.update(&app.usage);
                     }
                 }
             });
