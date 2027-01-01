@@ -10,7 +10,7 @@ Download `Codex-Monitor-Setup.exe` from the [latest release](https://github.com/
 
 The transparent indicator shows remaining usage and time until reset for **5 Hour** and **Weekly**. Hover over it for the local reset date and time. Click it to open Settings. The default font is Calibri Bold, 9 pt. Settings opens in the center of the monitor and lets you enter a text size from 7–15 pt and adjust weight, right offset, and text tone. Only the percentage changes color. Green indicates above 50%, warning indicates 21–50%, and danger indicates 20% or below.
 
-The indicator is positioned near the right edge of the primary taskbar. Windows does not reserve space for it, so adjust **Right offset** if it overlaps other items. Select **Exit** from the context menu to close it.
+The indicator is positioned near the right edge of the primary taskbar. Its width follows the displayed text. Windows does not reserve space for it, so adjust **Right offset** if it overlaps other items. The hover card shows reset dates using Indonesian day and month names in local time. Select **Exit** from the context menu to close it.
 
 Settings are grouped into **Appearance** and **Display** tabs. **Apply** saves and previews changes while keeping Settings open. **OK** saves and closes the window. **Cancel** discards edits made since the last save or apply.
 
