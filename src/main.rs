@@ -161,6 +161,13 @@ fn hover_details(usage: &Usage) -> String {
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
+        WM_TIMER if w == 2 => {
+            APP.with(|state| {
+                if let Some(tooltip) = state.borrow_mut().as_mut().and_then(|app| app.tooltip.as_mut()) {
+                    tooltip.poll();
+                }
+            });
+        }
         WM_TIMER => {
             APP.with(|state| {
                 let mut state = state.borrow_mut();
@@ -184,7 +191,14 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
         }
         WM_PAINT => { ValidateRect(window, null()); }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
-        WM_LBUTTONUP => settings::open(window),
+        WM_LBUTTONDOWN => {
+            APP.with(|state| {
+                if let Some(tooltip) = state.borrow_mut().as_mut().and_then(|app| app.tooltip.as_mut()) {
+                    tooltip.hide();
+                }
+            });
+            settings::open(window);
+        }
         settings::OPEN_SETTINGS => settings::open(window),
         WM_CONTEXTMENU => {
             let menu = CreatePopupMenu();
@@ -207,6 +221,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
         }
         WM_DESTROY => {
             KillTimer(window, 1);
+            KillTimer(window, 2);
             let tooltip = APP.with(|state| state.borrow_mut().as_mut().and_then(|app| app.tooltip.take()));
             if let Some(tooltip) = tooltip { tooltip.close(); }
             PostQuitMessage(0);
@@ -254,6 +269,7 @@ fn main() {
 
         std::thread::spawn(move || usage::run(send));
         SetTimer(window, 1, 1_000, None);
+        SetTimer(window, 2, 100, None);
         SendMessageW(window, WM_TIMER, 1, 0);
         if show_settings {
             settings::open(window);
