@@ -12,6 +12,8 @@ The transparent indicator shows remaining usage and time until reset for **5 Hou
 
 The indicator is positioned near the right edge of the primary taskbar. Windows does not reserve space for it, so adjust **Right offset** if it overlaps other items. Select **Exit** from the context menu to close it.
 
+Settings are grouped into **Appearance** and **Display** tabs. **Apply** saves and previews changes while keeping Settings open. **OK** saves and closes the window. **Cancel** discards edits made since the last save or apply.
+
 ## Data source
 
 The app reads rate limits from the installed Codex CLI through `codex app-server`. Sign in to Codex with a ChatGPT account that provides usage limits. If the CLI cannot be found, set `CODEX_EXE` to the full path of `codex.exe` and restart the app.
