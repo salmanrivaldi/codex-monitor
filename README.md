@@ -8,7 +8,7 @@ Download `Codex-Monitor-Setup.exe` from the [latest release](https://github.com/
 
 ## Use
 
-The transparent indicator shows remaining usage and time until reset for **5 Hour** and **Weekly**. Hover over it for the local reset date and time. Click it to open Settings. The default font is Calibri Bold, 9 pt. Settings opens in the center of the monitor and lets you enter a text size from 7–15 pt and adjust weight, right offset, and text tone. Only the percentage changes color. Green indicates above 50%, warning indicates 21–50%, and danger indicates 20% or below.
+The transparent indicator shows remaining usage and time until reset for **5 Hour** and **Weekly**. Hover over it or left-click anywhere in the indicator for the local reset date and time. Right-click the indicator and choose **Settings** to open the settings window. The default font is Calibri Bold, 9 pt. Settings opens in the center of the monitor and lets you enter a text size from 7–15 pt and adjust weight, right offset, and text tone. Only the percentage changes color. Green indicates above 50%, warning indicates 21–50%, and danger indicates 20% or below.
 
 The indicator is positioned near the right edge of the primary taskbar. Its width follows the displayed text. Windows does not reserve space for it, so adjust **Right spacing (px)** in the **Display** tab if it overlaps other items. Enter 0–240 pixels at 100% scaling and select **Apply** to preview the spacing. The hover card uses English labels and names with a 24-hour clock by default, such as Friday, 1 January 2027 · 20:17. It fades in and out. Select **Exit** from the context menu to close it.
 
