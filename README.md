@@ -1,30 +1,36 @@
-# Pemantau kuota Codex untuk Windows 11
+# Codex Taskbar
 
-Jalankan `Codex-Taskbar-Setup.exe` pada Windows 11 x64. Installer memasang aplikasi untuk akun Windows saat ini dan menambah pintasan di Start. Pilih opsi jalankan saat masuk Windows jika indikator perlu otomatis muncul. Aplikasi bisa dihapus lewat **Settings → Apps → Installed apps**.
+A lightweight Windows 11 utility that displays Codex usage in the taskbar area.
 
-Indikator menampilkan kuota tersisa dan hitung mundur reset untuk **5 Hour** dan **Weekly**. Klik indikator untuk melihat jam, hari, dan tanggal reset dalam waktu lokal PC.
+## Install
 
-Buka **Codex Taskbar Settings** dari Start atau klik kanan indikator dan pilih **Settings**. Tekan **Save** untuk menyimpan ukuran, posisi, dan tema. Jika TrafficMonitor menempati posisi yang sama, Codex Taskbar berpindah ke sebelah kirinya. Gunakan **Position offset** untuk memberi jarak tambahan. Klik kanan dan pilih **Exit** untuk menutup aplikasi.
+Download `Codex-Taskbar-Setup.exe` from the [latest release](https://github.com/salmanrivaldi/codex-monitor/releases/latest). Run the installer on Windows 11 x64. It installs for the current Windows user and adds Start menu shortcuts. Select the startup option to launch it when you sign in.
 
-## Sumber data
+## Use
 
-- Aplikasi memakai `codex app-server` dari Codex CLI yang sudah terpasang. CLI harus masuk dengan akun ChatGPT yang menyediakan data kuota.
-- Jika CLI tidak terdeteksi, atur variabel lingkungan `CODEX_EXE` ke jalur lengkap `codex.exe`, lalu buka kembali indikator.
-- Data kuota dimuat ulang setiap menit. Hitung mundur dihitung dari waktu reset. Jika data sebuah periode tidak tersedia, tampilannya memakai tanda `—`. Popup memberi pesan bila koneksi ke CLI bermasalah.
+The transparent indicator shows remaining usage and time until reset for **5 Hour** and **Weekly**. Click it for the local reset date and time. Right-click and select **Settings** to adjust text size, weight, left offset, and text tone. Percentage colors are green above 50%, yellow from 21–50%, and red at 20% or below.
 
-## Kompilasi dari sumber
+The indicator is positioned near the left edge of the primary taskbar. Windows does not reserve space for it, so adjust **Left offset** if it overlaps other items. Select **Exit** from the context menu to close it.
 
-Jalankan dari direktori ini dengan toolchain Rust untuk Windows yang sudah berfungsi.
+## Data source
+
+The app reads rate limits from the installed Codex CLI through `codex app-server`. Sign in to Codex with a ChatGPT account that provides usage limits. If the CLI cannot be found, set `CODEX_EXE` to the full path of `codex.exe` and restart the app.
+
+Usage refreshes every minute. A dash indicates an unavailable period. The details popup reports connection errors.
+
+## Build from source
+
+Install the Rust Windows toolchain, then run from the repository root.
 
 ```powershell
 cargo test --locked
 cargo build --release --locked
 ```
 
-Hasil kompilasi ada di `target\release\codex-taskbar.exe`.
-
-Untuk membuat installer dengan Inno Setup, jalankan:
+To build the installer with Inno Setup, run
 
 ```powershell
 ISCC.exe "/DAppBinary=$PWD\target\release\codex-taskbar.exe" installer.iss
 ```
+
+The installer is written to the parent directory.
