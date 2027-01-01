@@ -5,7 +5,12 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
-use crate::{percent, reset_at, time_left, usage::Usage, wide};
+use crate::{datetime::Format, percent, reset_at, time_left, usage::Usage, wide};
+
+struct TooltipData {
+    usage: Usage,
+    format: Format,
+}
 
 fn color(hex: u32) -> u32 {
     ((hex & 255) << 16) | (hex & 0xff00) | ((hex >> 16) & 255)
@@ -31,7 +36,7 @@ unsafe fn text(dc: HDC, value: &str, rect: RECT, size: i32, weight: i32, ink: u3
     DeleteObject(font);
 }
 
-unsafe fn paint(window: HWND, usage: &Usage) {
+unsafe fn paint(window: HWND, usage: &Usage, format: Format) {
     let mut ps: PAINTSTRUCT = zeroed();
     let target = BeginPaint(window, &mut ps);
     let dpi = GetDpiForWindow(window).max(96) as i32;
@@ -69,7 +74,7 @@ unsafe fn paint(window: HWND, usage: &Usage) {
         if let Some(p) = period.remaining.filter(|p| *p > 0) {
             rounded(dc, rect(24, y + 30, 24 + 322 * p as i32 / 100, y + 36), s(6), accent);
         }
-        text(dc, &reset_at(period), rect(24, y + 39, 346, y + 57), s(12), 500, 0xD4DDE9, DT_LEFT);
+        text(dc, &reset_at(period, format), rect(24, y + 39, 346, y + 57), s(12), 500, 0xD4DDE9, DT_LEFT);
         text(dc, &format!("Resets in {}", time_left(period)), rect(24, y + 57, 346, y + 74),
             s(11), 400, 0x99A9BC, DT_LEFT);
     }
@@ -89,8 +94,8 @@ unsafe extern "system" fn tooltip_proc(window: HWND, message: u32, w: usize, l: 
     match message {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let data = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Usage;
-            if !data.is_null() { paint(window, &*data); }
+            let data = GetWindowLongPtrW(window, GWLP_USERDATA) as *const TooltipData;
+            if !data.is_null() { paint(window, &(*data).usage, (*data).format); }
             else { ValidateRect(window, null()); }
             0
         }
@@ -101,7 +106,7 @@ unsafe extern "system" fn tooltip_proc(window: HWND, message: u32, w: usize, l: 
 pub struct Tooltip {
     window: HWND,
     owner: HWND,
-    usage: Box<Usage>,
+    data: Box<TooltipData>,
     entered: Option<Instant>,
     visible: bool,
     fading_in: bool,
@@ -124,22 +129,23 @@ impl Tooltip {
         DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR as u32,
             &no_border as *const u32 as _, size_of::<u32>() as u32);
         SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
-        let mut usage = Box::new(Usage::default());
-        SetWindowLongPtrW(window, GWLP_USERDATA, (&mut *usage as *mut Usage) as isize);
-        Some(Self { window, owner, usage, entered: None, visible: false, fading_in: false,
+        let mut data = Box::new(TooltipData { usage: Usage::default(), format: Format::default() });
+        SetWindowLongPtrW(window, GWLP_USERDATA, (&mut *data as *mut TooltipData) as isize);
+        Some(Self { window, owner, data, entered: None, visible: false, fading_in: false,
             alpha: 0.0, last_tick: Instant::now(), minute: 0 })
     }
 
-    pub unsafe fn update(&mut self, usage: &Usage) {
-        let resized = self.usage.status.is_some() != usage.status.is_some();
+    pub unsafe fn update(&mut self, usage: &Usage, format: Format) {
+        let resized = self.data.usage.status.is_some() != usage.status.is_some();
         if resized { self.hide(); }
         let minute = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 60;
-        let changed = self.usage.five_hour != usage.five_hour || self.usage.weekly != usage.weekly
-            || self.usage.status != usage.status || self.minute != minute;
+        let changed = self.data.usage.five_hour != usage.five_hour || self.data.usage.weekly != usage.weekly
+            || self.data.usage.status != usage.status || self.data.format != format || self.minute != minute;
         self.minute = minute;
-        self.usage.five_hour = usage.five_hour;
-        self.usage.weekly = usage.weekly;
-        self.usage.status = usage.status;
+        self.data.usage.five_hour = usage.five_hour;
+        self.data.usage.weekly = usage.weekly;
+        self.data.usage.status = usage.status;
+        self.data.format = format;
         if self.visible && changed { InvalidateRect(self.window, null(), 0); }
     }
 
@@ -162,7 +168,7 @@ impl Tooltip {
         if GetWindowRect(self.owner, &mut bounds) == 0 { return; }
         let s = |n| n * GetDpiForWindow(self.owner).max(96) as i32 / 96;
         let width = s(370);
-        let height = s(if self.usage.status.is_some() { 270 } else { 240 });
+        let height = s(if self.data.usage.status.is_some() { 270 } else { 240 });
         let monitor = MonitorFromWindow(self.owner, MONITOR_DEFAULTTOPRIMARY);
         let mut info: MONITORINFO = zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
