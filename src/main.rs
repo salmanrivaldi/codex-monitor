@@ -92,17 +92,27 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     let active = GetForegroundWindow();
     let mut active_pid = 0;
     GetWindowThreadProcessId(active, &mut active_pid);
-    let full_screen = !active.is_null() && active != window && active != taskbar
-        && active != GetShellWindow() && active_pid != std::process::id()
+    let shell_active = taskbar::is_shell_surface(active, taskbar);
+    let monitor_known = GetMonitorInfoW(monitor, &mut info) != 0;
+    let bar_known = !taskbar.is_null() && IsWindowVisible(taskbar) != 0
+        && GetWindowRect(taskbar, &mut bar) != 0 && bar.bottom - bar.top >= 26
+        && (!monitor_known || (bar.top >= info.rcMonitor.top && bar.bottom <= info.rcMonitor.bottom + 2));
+    // Shell flyouts can temporarily occupy the entire monitor. A fullscreen
+    // application can also remain foreground while the taskbar is exposed.
+    let full_screen = !active.is_null() && active != window && !shell_active
+        && active_pid != std::process::id() && monitor_known
         && GetWindowRect(active, &mut foreground) != 0
-        && GetMonitorInfoW(monitor, &mut info) != 0
-        && foreground.left == info.rcMonitor.left && foreground.top == info.rcMonitor.top
-        && foreground.right == info.rcMonitor.right && foreground.bottom == info.rcMonitor.bottom;
-    if taskbar.is_null() || IsWindowVisible(taskbar) == 0 || GetWindowRect(taskbar, &mut bar) == 0
-        || full_screen || bar.bottom - bar.top < 26
-        || info.cbSize != 0 && GetMonitorInfoW(monitor, &mut info) != 0
-            && (bar.top < info.rcMonitor.top || bar.bottom > info.rcMonitor.bottom + 2)
-    {
+        && (foreground.left - info.rcMonitor.left).abs() <= 1
+        && (foreground.top - info.rcMonitor.top).abs() <= 1
+        && (foreground.right - info.rcMonitor.right).abs() <= 1
+        && (foreground.bottom - info.rcMonitor.bottom).abs() <= 1
+        && !(bar_known && taskbar::taskbar_is_exposed(taskbar, bar));
+    if !bar_known && shell_active && app.positioned.is_some() {
+        // Keep the last valid position during a shell transition.
+        taskbar::raise_if_behind(window, taskbar, 0, 0, true);
+        return;
+    }
+    if !bar_known || full_screen {
         ShowWindow(window, SW_HIDE);
         app.positioned = None;
         return;
@@ -141,7 +151,7 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         app.positioned = Some((x, y, width, height));
     } else {
-        taskbar::raise_if_behind(window, taskbar, x + width / 2, y + height / 2);
+        taskbar::raise_if_behind(window, taskbar, x + width / 2, y + height / 2, shell_active);
     }
 }
 
