@@ -173,13 +173,7 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         SetWindowPos(window, if embedded { HWND_TOP } else { HWND_TOPMOST },
             point.x, point.y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if !app.input.is_null() {
-            if embedded && GetAncestor(app.input, GA_PARENT) != taskbar {
-                SetParent(app.input, taskbar);
-            }
-            let input_embedded = GetAncestor(app.input, GA_PARENT) == taskbar;
-            let (input_x, input_y) = if input_embedded { (point.x, point.y) } else { (x, y) };
-            SetWindowPos(app.input, if embedded == input_embedded { window } else { HWND_TOPMOST },
-                input_x, input_y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(app.input, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         app.positioned = Some((x, y, width, height));
     } else if !embedded {
@@ -313,14 +307,13 @@ unsafe fn create_input_window(instance: HWND, indicator: HWND) -> HWND {
         hInstance: instance,
         lpszClassName: name.as_ptr(),
         lpfnWndProc: Some(input_proc),
-        hCursor: LoadCursorW(null_mut(), IDC_HAND),
         hbrBackground: GetStockObject(BLACK_BRUSH) as _,
+        hCursor: LoadCursorW(null_mut(), IDC_HAND),
         ..zeroed()
     });
     let input = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         name.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
     if !input.is_null() {
-        // Alpha zero makes a layered window click-through.
         SetLayeredWindowAttributes(input, 0, 1, LWA_ALPHA);
         SetWindowLongPtrW(input, GWLP_USERDATA, indicator as isize);
     }
