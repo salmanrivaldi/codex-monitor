@@ -10,6 +10,7 @@ struct TaskbarSpace {
     left: i32,
     right: i32,
     required_space: i32,
+    traffic_bounds: Option<RECT>,
 }
 
 unsafe extern "system" fn reserve_traffic_monitor(window: HWND, data: LPARAM) -> i32 {
@@ -35,18 +36,19 @@ unsafe extern "system" fn reserve_traffic_monitor(window: HWND, data: LPARAM) ->
             let path = String::from_utf16_lossy(&image[..length as usize]);
             if path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("TrafficMonitor.exe")) {
                 space.right = rect.left;
+                space.traffic_bounds = Some(rect);
             }
         }
     }
     1
 }
 
-pub unsafe fn available_right(taskbar: HWND, bar: RECT, left: i32, right: i32, required_space: i32) -> i32 {
-    let mut space = TaskbarSpace { bar, left, right, required_space };
+pub unsafe fn available_right(taskbar: HWND, bar: RECT, left: i32, right: i32, required_space: i32) -> (i32, Option<RECT>) {
+    let mut space = TaskbarSpace { bar, left, right, required_space, traffic_bounds: None };
     let data = &mut space as *mut TaskbarSpace as LPARAM;
     EnumChildWindows(taskbar, Some(reserve_traffic_monitor), data);
     EnumWindows(Some(reserve_traffic_monitor), data);
-    space.right
+    (space.right, space.traffic_bounds)
 }
 
 pub unsafe fn raise_if_behind(window: HWND, taskbar: HWND, x: i32, y: i32) {
