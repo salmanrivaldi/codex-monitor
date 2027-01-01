@@ -58,7 +58,7 @@ struct TaskbarSpace {
     bar: RECT,
     left: i32,
     right: i32,
-    traffic_bounds: Option<RECT>,
+    traffic_bounds: Option<(HWND, RECT)>,
 }
 
 unsafe extern "system" fn reserve_traffic_monitor(window: HWND, data: LPARAM) -> i32 {
@@ -69,7 +69,7 @@ unsafe extern "system" fn reserve_traffic_monitor(window: HWND, data: LPARAM) ->
         || rect.right <= rect.left || rect.right - rect.left > (space.bar.right - space.bar.left) / 2
         || rect.bottom <= rect.top
         || rect.bottom.min(space.bar.bottom) - rect.top.max(space.bar.top) < (space.bar.bottom - space.bar.top) / 2
-        || space.traffic_bounds.is_some_and(|previous| previous.left >= rect.left)
+        || space.traffic_bounds.is_some_and(|(_, previous)| previous.left >= rect.left)
     {
         return 1;
     }
@@ -84,14 +84,14 @@ unsafe extern "system" fn reserve_traffic_monitor(window: HWND, data: LPARAM) ->
         if found != 0 {
             let path = String::from_utf16_lossy(&image[..length as usize]);
             if path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("TrafficMonitor.exe")) {
-                space.traffic_bounds = Some(rect);
+                space.traffic_bounds = Some((window, rect));
             }
         }
     }
     1
 }
 
-pub unsafe fn available_right(taskbar: HWND, bar: RECT, left: i32, right: i32) -> Option<RECT> {
+pub unsafe fn available_right(taskbar: HWND, bar: RECT, left: i32, right: i32) -> Option<(HWND, RECT)> {
     let mut space = TaskbarSpace { bar, left, right, traffic_bounds: None };
     let data = &mut space as *mut TaskbarSpace as LPARAM;
     EnumChildWindows(taskbar, Some(reserve_traffic_monitor), data);
