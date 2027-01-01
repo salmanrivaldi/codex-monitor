@@ -35,9 +35,9 @@ pub unsafe fn refresh(window: HWND, app: &App) {
     let old_bitmap = SelectObject(dc, bitmap);
     let dpi = GetDpiForWindow(window).max(96) as i32;
     let row_height = height / 2;
-    let font_size = (app.settings.font_size() * dpi / 96).min((row_height - 2).max(1));
+    let font_size = (app.settings.font_size() * dpi / 72).min((row_height - 2).max(1));
     let font = CreateFontW(-font_size, 0, 0, 0, app.settings.weight(), 0, 0, 0,
-        1, 0, 0, 4, 0, wide("Segoe UI").as_ptr());
+        1, 0, 0, 4, 0, wide("Calibri").as_ptr());
     let old_font = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, 0x00FFFFFF);
