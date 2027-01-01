@@ -106,6 +106,7 @@ unsafe extern "system" fn tooltip_proc(window: HWND, message: u32, w: usize, l: 
 pub struct Tooltip {
     window: HWND,
     owner: HWND,
+    input: HWND,
     data: Box<TooltipData>,
     entered: Option<Instant>,
     visible: bool,
@@ -116,7 +117,7 @@ pub struct Tooltip {
 }
 
 impl Tooltip {
-    pub unsafe fn new(owner: HWND) -> Option<Self> {
+    pub unsafe fn new(owner: HWND, input: HWND) -> Option<Self> {
         let instance = GetModuleHandleW(null());
         let class_name = wide("CodexMonitorTooltip");
         let class = WNDCLASSW { lpfnWndProc: Some(tooltip_proc), hInstance: instance,
@@ -131,7 +132,7 @@ impl Tooltip {
         SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
         let mut data = Box::new(TooltipData { usage: Usage::default(), format: Format::default() });
         SetWindowLongPtrW(window, GWLP_USERDATA, (&mut *data as *mut TooltipData) as isize);
-        Some(Self { window, owner, data, entered: None, visible: false, fading_in: false,
+        Some(Self { window, owner, input, data, entered: None, visible: false, fading_in: false,
             alpha: 0.0, last_tick: Instant::now(), minute: 0 })
     }
 
@@ -149,6 +150,11 @@ impl Tooltip {
         if self.visible && changed { InvalidateRect(self.window, null(), 0); }
     }
 
+    pub unsafe fn show_now(&mut self) {
+        self.entered = Instant::now().checked_sub(Duration::from_millis(600));
+        self.poll();
+    }
+
     pub unsafe fn poll(&mut self) {
         let mut point = POINT { x: 0, y: 0 };
         let mut bounds: RECT = zeroed();
@@ -157,7 +163,7 @@ impl Tooltip {
             && {
                 let hit = WindowFromPoint(point);
                 let taskbar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
-                hit == self.owner || hit == taskbar || (!taskbar.is_null() && IsChild(taskbar, hit) != 0)
+                hit == self.owner || hit == self.input || hit == taskbar || (!taskbar.is_null() && IsChild(taskbar, hit) != 0)
             };
         if !over {
             self.hide();
