@@ -12,11 +12,11 @@ use std::{
     mem::zeroed,
     ptr::{null, null_mut},
     sync::mpsc::{self, Receiver},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use usage::{Period, Usage};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, SYSTEMTIME, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM},
     Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}},
     UI::{HiDpi::*, WindowsAndMessaging::*},
@@ -32,6 +32,10 @@ struct App {
     positioned: Option<(i32, i32, i32, i32)>,
     settings: settings::Settings,
     tooltip: Option<tooltip::Tooltip>,
+    last_foreground: HWND,
+    shell_flyout: bool,
+    missing_bar_since: Option<Instant>,
+    traffic_bounds: Option<(RECT, Instant)>,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -107,10 +111,15 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         && (foreground.right - info.rcMonitor.right).abs() <= 1
         && (foreground.bottom - info.rcMonitor.bottom).abs() <= 1
         && !(bar_known && taskbar::taskbar_is_exposed(taskbar, bar));
-    if !bar_known && shell_active && app.positioned.is_some() {
-        // Keep the last valid position during a shell transition.
-        taskbar::raise_if_behind(window, taskbar, 0, 0, true);
-        return;
+    if !bar_known {
+        let since = app.missing_bar_since.get_or_insert_with(Instant::now);
+        // Explorer may briefly change the taskbar window while opening a flyout.
+        if app.positioned.is_some() && (shell_active || since.elapsed().as_secs() < 3) {
+            taskbar::restore_topmost(window);
+            return;
+        }
+    } else {
+        app.missing_bar_since = None;
     }
     if !bar_known || full_screen {
         ShowWindow(window, SW_HIDE);
@@ -118,6 +127,13 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         return;
     }
     let dpi = GetDpiForWindow(taskbar).max(96) as i32;
+    // Attach the popup to Explorer's taskbar so shell flyouts do not cover it.
+    // Windows may reject cross-process parenting, in which case retain a popup.
+    if GetAncestor(window, GA_PARENT) != taskbar {
+        SetParent(window, taskbar);
+        app.positioned = None;
+    }
+    let embedded = GetAncestor(window, GA_PARENT) == taskbar;
     let scale = |n| n * dpi / 96;
     let width = render::preferred_width(window, app, dpi, bar.bottom - bar.top);
     let tray = FindWindowExW(taskbar, null_mut(), wide("TrayNotifyWnd").as_ptr(), null());
@@ -129,8 +145,22 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     } else {
         bar.right - scale(250)
     };
-    let (right_limit, traffic_bounds) = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
-        width + scale(app.settings.offset()));
+    let detected = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left);
+    if let Some(rect) = detected {
+        app.traffic_bounds = Some((rect, Instant::now()));
+    } else if shell_active {
+        if let Some((rect, _)) = app.traffic_bounds {
+            app.traffic_bounds = Some((rect, Instant::now()));
+        }
+    } else if app.traffic_bounds.is_some_and(|(_, seen)| !shell_active && seen.elapsed().as_secs() > 5) {
+        app.traffic_bounds = None;
+    }
+    // Quick Settings can briefly hide TrafficMonitor's window from enumeration.
+    // Keep its last position while the shell panel is open.
+    let traffic_bounds = app.traffic_bounds.map(|(rect, _)| rect)
+        .filter(|rect| rect.left > bar.left && rect.left < tray_left
+            && rect.top >= bar.top - 4 && rect.bottom <= bar.bottom + 4);
+    let right_limit = traffic_bounds.map_or(tray_left, |rect| rect.left);
     let gap = scale(app.settings.offset());
     let x = match traffic_bounds {
         Some(rect) if rect.right + gap + width <= tray_left => tray_left - width - gap,
@@ -148,15 +178,40 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         ShowWindow(window, SW_HIDE);
         app.positioned = None;
     } else if app.positioned != Some((x, y, width, height)) {
-        SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let mut point = POINT { x, y };
+        if embedded { ScreenToClient(taskbar, &mut point); }
+        SetWindowPos(window, if embedded { HWND_TOP } else { HWND_TOPMOST },
+            point.x, point.y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         app.positioned = Some((x, y, width, height));
-    } else {
+    } else if !embedded {
         taskbar::raise_if_behind(window, taskbar, x + width / 2, y + height / 2, shell_active);
     }
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
+        WM_TIMER if w == 3 => {
+            APP.with(|state| {
+                let mut state = state.borrow_mut();
+                let Some(app) = state.as_mut() else { return };
+                let foreground = GetForegroundWindow();
+                let changed = foreground != app.last_foreground;
+                app.last_foreground = foreground;
+                if app.positioned.is_none() { return; }
+                let taskbar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+                if changed { app.shell_flyout = taskbar::is_shell_flyout(foreground, taskbar); }
+                if !taskbar.is_null() && GetAncestor(window, GA_PARENT) == taskbar {
+                    SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                    if app.shell_flyout {
+                        render::repaint(window);
+                    }
+                } else if app.shell_flyout || IsWindowVisible(window) == 0 {
+                    taskbar::restore_topmost(window);
+                    if changed || IsWindowVisible(window) == 0 { render::refresh(window, app); }
+                }
+            });
+        }
         WM_TIMER if w == 2 => {
             APP.with(|state| {
                 if let Some(tooltip) = state.borrow_mut().as_mut().and_then(|app| app.tooltip.as_mut()) {
@@ -184,7 +239,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
             });
             APP.with(|state| { if let Some(app) = state.borrow().as_ref() { if app.positioned.is_some() { render::refresh(window, app); } } });
         }
-        WM_PAINT => { ValidateRect(window, null()); }
+        WM_PAINT => { render::paint(window); }
+        WM_ERASEBKGND => return 1,
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_LBUTTONDOWN => {
             APP.with(|state| {
@@ -217,6 +273,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
         WM_DESTROY => {
             KillTimer(window, 1);
             KillTimer(window, 2);
+            KillTimer(window, 3);
             let tooltip = APP.with(|state| state.borrow_mut().as_mut().and_then(|app| app.tooltip.take()));
             if let Some(tooltip) = tooltip { tooltip.close(); }
             PostQuitMessage(0);
@@ -231,13 +288,18 @@ fn main() {
     APP.with(|state| *state.borrow_mut() = Some(App {
         updates, usage: Usage { status: Some("Loading Codex usage…"), ..Usage::default() },
         positioned: None, settings: settings::Settings::load(), tooltip: None,
+        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None,
     }));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
         let name = wide("CodexTaskbarUsageOverlay");
         let show_settings = std::env::args_os().any(|arg| arg == "--settings");
-        let running = FindWindowW(name.as_ptr(), null());
+        let bar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+        let mut running = FindWindowW(name.as_ptr(), null());
+        if running.is_null() && !bar.is_null() {
+            running = FindWindowExW(bar, null_mut(), name.as_ptr(), null());
+        }
         if !running.is_null() {
             if show_settings {
                 PostMessageW(running, settings::OPEN_SETTINGS, 0, 0);
@@ -251,7 +313,7 @@ fn main() {
         };
         RegisterClassW(&class);
         let window = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, name.as_ptr(), wide("Codex usage").as_ptr(),
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE, name.as_ptr(), wide("Codex usage").as_ptr(),
             WS_POPUP, 0, 0, 200, 44, null_mut(), null_mut(), instance, null(),
         );
         if window.is_null() {
@@ -259,12 +321,18 @@ fn main() {
                 wide("Codex usage").as_ptr(), MB_OK | MB_ICONERROR);
             return;
         }
+        SetLayeredWindowAttributes(window, 0x00010101, 255, LWA_COLORKEY);
+        let no_border = windows_sys::Win32::Graphics::Dwm::DWMWA_COLOR_NONE;
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(window,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR as u32,
+            &no_border as *const u32 as _, size_of::<u32>() as u32);
         let tooltip = tooltip::Tooltip::new(window);
         APP.with(|state| state.borrow_mut().as_mut().unwrap().tooltip = tooltip);
 
         std::thread::spawn(move || usage::run(send));
         SetTimer(window, 1, 1_000, None);
         SetTimer(window, 2, 16, None);
+        SetTimer(window, 3, 250, None);
         SendMessageW(window, WM_TIMER, 1, 0);
         if show_settings {
             settings::open(window);
