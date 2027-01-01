@@ -84,7 +84,7 @@ fn reset_at(period: Period) -> String {
         let month = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus",
             "September", "Oktober", "November", "Desember"]
             .get(local.wMonth.saturating_sub(1) as usize).unwrap_or(&"");
-        format!("{day}, {} {month} {} pukul {:02}.{:02}",
+        format!("{day}, {} {month} {} · {:02}:{:02}",
             local.wDay, local.wYear, local.wHour, local.wMinute)
     }
 }
@@ -127,8 +127,8 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         bar.right - scale(250)
     };
     let (right_limit, traffic_bounds) = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
-        width + scale(2 + app.settings.offset()));
-    let gap = scale(2 + app.settings.offset());
+        width + scale(app.settings.offset()));
+    let gap = scale(app.settings.offset());
     let x = match traffic_bounds {
         Some(rect) if rect.right + gap + width <= tray_left => tray_left - width - gap,
         _ => right_limit - width - gap,
