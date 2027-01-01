@@ -1,16 +1,16 @@
-# Codex Taskbar
+# Codex Monitor
 
 A lightweight Windows 11 utility that displays Codex usage in the taskbar area.
 
 ## Install
 
-Download `Codex-Taskbar-Setup.exe` from the [latest release](https://github.com/salmanrivaldi/codex-monitor/releases/latest). Run the installer on Windows 11 x64. It installs for the current Windows user and adds Start menu shortcuts. Select the startup option to launch it when you sign in.
+Download `Codex-Monitor-Setup.exe` from the [latest release](https://github.com/salmanrivaldi/codex-monitor/releases/latest). Run the installer on Windows 11 x64. It installs for the current Windows user and adds Start menu shortcuts. Select the startup option to launch it when you sign in.
 
 ## Use
 
-The transparent indicator shows remaining usage and time until reset for **5 Hour** and **Weekly**. Click it for the local reset date and time. Right-click and select **Settings** to adjust text size, weight, left offset, and text tone. Percentage colors are green above 50%, yellow from 21–50%, and red at 20% or below.
+The transparent indicator shows remaining usage and time until reset for **5 Hour** and **Weekly**. Click it for the local reset date and time. Right-click and select **Settings** to enter a text size from 10–20 px and adjust weight, right offset, and text tone. Only the percentage changes color. Green indicates above 50%, warning indicates 21–50%, and danger indicates 20% or below.
 
-The indicator is positioned near the left edge of the primary taskbar. Windows does not reserve space for it, so adjust **Left offset** if it overlaps other items. Select **Exit** from the context menu to close it.
+The indicator is positioned near the right edge of the primary taskbar. Windows does not reserve space for it, so adjust **Right offset** if it overlaps other items. Select **Exit** from the context menu to close it.
 
 ## Data source
 
@@ -30,7 +30,7 @@ cargo build --release --locked
 To build the installer with Inno Setup, run
 
 ```powershell
-ISCC.exe "/DAppBinary=$PWD\target\release\codex-taskbar.exe" installer.iss
+ISCC.exe "/DAppBinary=$PWD\target\release\codex-monitor.exe" installer.iss
 ```
 
 The installer is written to the parent directory.
