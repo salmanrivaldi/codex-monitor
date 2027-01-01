@@ -36,6 +36,7 @@ struct App {
     shell_flyout: bool,
     missing_bar_since: Option<Instant>,
     traffic_bounds: Option<(HWND, RECT)>,
+    traffic_pending: Option<(i32, Instant)>,
     input: HWND,
     mouse_buttons: u16,
 }
@@ -149,8 +150,27 @@ unsafe fn update_position(window: HWND, app: &mut App) {
         bar.right - scale(250)
     };
     let detected = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left);
-    if detected.is_some() || app.traffic_bounds.is_some_and(|(handle, _)| IsWindow(handle) == 0) {
-        app.traffic_bounds = detected;
+    if let Some((handle, rect)) = detected {
+        let moving_right = app.traffic_bounds.is_some_and(|(old_handle, old)| {
+            old_handle == handle && rect.left > old.left
+        });
+        if moving_right {
+            let (_, since) = *app.traffic_pending.get_or_insert((rect.left, Instant::now()));
+            if app.traffic_pending.is_some_and(|(left, _)| left != rect.left) {
+                app.traffic_pending = Some((rect.left, Instant::now()));
+            } else if since.elapsed().as_secs() >= 3 {
+                app.traffic_bounds = Some((handle, rect));
+                app.traffic_pending = None;
+            }
+        } else {
+            app.traffic_bounds = Some((handle, rect));
+            app.traffic_pending = None;
+        }
+    } else {
+        app.traffic_pending = None;
+        if app.traffic_bounds.is_some_and(|(handle, _)| IsWindow(handle) == 0) {
+            app.traffic_bounds = None;
+        }
     }
     // Quick Settings can briefly hide TrafficMonitor's window from enumeration.
     // Keep its last position while the shell panel is open.
@@ -355,7 +375,8 @@ fn main() {
     APP.with(|state| *state.borrow_mut() = Some(App {
         updates, usage: Usage { status: Some("Loading Codex usage…"), ..Usage::default() },
         positioned: None, settings: settings::Settings::load(), tooltip: None,
-        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None, input: null_mut(), mouse_buttons: 0,
+        last_foreground: null_mut(), shell_flyout: false, missing_bar_since: None, traffic_bounds: None,
+        traffic_pending: None, input: null_mut(), mouse_buttons: 0,
     }));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
