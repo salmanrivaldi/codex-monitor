@@ -4,32 +4,37 @@
 
 [Setup]
 AppId={{2A3C96EB-78FB-4EF1-B3D3-F4589A09F1E9}
-AppName=Codex Taskbar
-AppVersion=0.4.0
+AppName=Codex Monitor
+AppVersion=0.5.0
 DefaultDirName={localappdata}\Programs\Codex Taskbar
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\codex-taskbar.exe
+UninstallDisplayIcon={app}\codex-monitor.exe
 OutputDir=..
-OutputBaseFilename=Codex-Taskbar-Setup
+OutputBaseFilename=Codex-Monitor-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 
 [Tasks]
-Name: "startup"; Description: "Start Codex Taskbar when I sign in"; Flags: unchecked
+Name: "startup"; Description: "Start Codex Monitor when I sign in"; Flags: unchecked
 
 [Files]
 Source: "{#AppBinary}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Codex Taskbar"; Filename: "{app}\codex-taskbar.exe"
-Name: "{userprograms}\Codex Taskbar Settings"; Filename: "{app}\codex-taskbar.exe"; Parameters: "--settings"
-Name: "{userstartup}\Codex Taskbar"; Filename: "{app}\codex-taskbar.exe"; Tasks: startup
+Name: "{userprograms}\Codex Monitor"; Filename: "{app}\codex-monitor.exe"
+Name: "{userprograms}\Codex Monitor Settings"; Filename: "{app}\codex-monitor.exe"; Parameters: "--settings"
+Name: "{userstartup}\Codex Monitor"; Filename: "{app}\codex-monitor.exe"; Tasks: startup
+
+[InstallDelete]
+Type: files; Name: "{userprograms}\Codex Taskbar.lnk"
+Type: files; Name: "{userprograms}\Codex Taskbar Settings.lnk"
+Type: files; Name: "{app}\codex-taskbar.exe"
 
 [Run]
-Filename: "{app}\codex-taskbar.exe"; Description: "Launch Codex Taskbar"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\codex-monitor.exe"; Description: "Launch Codex Monitor"; Flags: nowait postinstall skipifsilent
