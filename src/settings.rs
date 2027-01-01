@@ -82,10 +82,6 @@ impl Settings {
         fs::rename(temporary, path)
     }
 
-    pub fn overlay_width(self) -> i32 {
-        195 * self.size as i32 / 9
-    }
-
     pub fn font_size(self) -> i32 {
         self.size as i32
     }
