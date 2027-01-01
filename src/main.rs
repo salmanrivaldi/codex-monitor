@@ -4,6 +4,7 @@ mod usage;
 mod settings;
 mod taskbar;
 mod render;
+mod tooltip;
 
 use std::{
     cell::RefCell,
@@ -29,6 +30,7 @@ struct App {
     usage: Usage,
     positioned: Option<(i32, i32, i32, i32)>,
     settings: settings::Settings,
+    tooltip: Option<tooltip::Tooltip>,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -123,7 +125,15 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     };
     let (right_limit, traffic_bounds) = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
         width + scale(8 + app.settings.offset()));
-    let x = (right_limit - width - scale(8 + app.settings.offset())).max(bar.left + scale(60));
+    let gap = scale(8 + app.settings.offset());
+    let x = match traffic_bounds {
+        Some(rect) if rect.right + gap + width <= tray_left => tray_left - width - gap,
+        _ => right_limit - width - gap,
+    }.max(bar.left + scale(60));
+    let right_limit = match traffic_bounds {
+        Some(rect) if x >= rect.right => tray_left,
+        _ => right_limit,
+    };
     let (y, height) = match traffic_bounds {
         Some(rect) => (rect.top, rect.bottom - rect.top),
         None => (bar.top, bar.bottom - bar.top),
@@ -139,18 +149,14 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     }
 }
 
-unsafe fn details(window: HWND) {
-    let usage = APP.with(|state| state.borrow().as_ref().unwrap().usage.clone());
-    let format_period = |label, period| format!(
-        "{label} — {} remaining\nResets in {}\n{}",
-        percent(period), time_left(period), reset_at(period)
-    );
-    let mut body = format!("{}\n\n{}", format_period("5 Hour", usage.five_hour), format_period("Weekly", usage.weekly));
+fn hover_details(usage: &Usage) -> String {
+    let period = |label, value| format!("{label}: {} remaining\nResets in {} · {}",
+        percent(value), time_left(value), reset_at(value));
+    let mut text = format!("{}\n\n{}", period("5 Hour", usage.five_hour), period("Weekly", usage.weekly));
     if let Some(status) = usage.status {
-        body.push_str(&format!("\n\n{status}"));
+        text.push_str(&format!("\n\n{status}"));
     }
-    MessageBoxW(window, wide(&body).as_ptr(), wide("Codex usage - local time").as_ptr(),
-        MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    text
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -165,16 +171,24 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                     update_position(window, app);
                 }
             });
+            APP.with(|state| {
+                let mut state = state.borrow_mut();
+                if let Some(app) = state.as_mut() {
+                    let text = hover_details(&app.usage);
+                    if let Some(tooltip) = app.tooltip.as_mut() {
+                        tooltip.update(text);
+                    }
+                }
+            });
             APP.with(|state| { if let Some(app) = state.borrow().as_ref() { if app.positioned.is_some() { render::refresh(window, app); } } });
         }
         WM_PAINT => { ValidateRect(window, null()); }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
-        WM_LBUTTONUP => details(window),
+        WM_LBUTTONUP => settings::open(window),
         settings::OPEN_SETTINGS => settings::open(window),
         WM_CONTEXTMENU => {
             let menu = CreatePopupMenu();
             if !menu.is_null() {
-                AppendMenuW(menu, MF_STRING, 1, wide("Reset details").as_ptr());
                 AppendMenuW(menu, MF_STRING, 2, wide("Settings").as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(menu, MF_STRING, 4, wide("Exit").as_ptr());
@@ -185,7 +199,6 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                 DestroyMenu(menu);
                 PostMessageW(window, WM_NULL, 0, 0);
                 match choice {
-                    1 => details(window),
                     2 => settings::open(window),
                     4 => { DestroyWindow(window); }
                     _ => {}
@@ -194,6 +207,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
         }
         WM_DESTROY => {
             KillTimer(window, 1);
+            let tooltip = APP.with(|state| state.borrow_mut().as_mut().and_then(|app| app.tooltip.take()));
+            if let Some(tooltip) = tooltip { tooltip.close(); }
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(window, message, w, l),
@@ -205,7 +220,7 @@ fn main() {
     let (send, updates) = mpsc::channel();
     APP.with(|state| *state.borrow_mut() = Some(App {
         updates, usage: Usage { status: Some("Loading Codex usage…"), ..Usage::default() },
-        positioned: None, settings: settings::Settings::load(),
+        positioned: None, settings: settings::Settings::load(), tooltip: None,
     }));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -234,6 +249,8 @@ fn main() {
                 wide("Codex usage").as_ptr(), MB_OK | MB_ICONERROR);
             return;
         }
+        let tooltip = tooltip::Tooltip::new(window);
+        APP.with(|state| state.borrow_mut().as_mut().unwrap().tooltip = tooltip);
 
         std::thread::spawn(move || usage::run(send));
         SetTimer(window, 1, 1_000, None);
