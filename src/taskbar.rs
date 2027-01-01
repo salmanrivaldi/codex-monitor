@@ -63,11 +63,19 @@ struct TaskbarSpace {
 
 unsafe extern "system" fn reserve_traffic_monitor(window: HWND, data: LPARAM) -> i32 {
     let space = &mut *(data as *mut TaskbarSpace);
+    // TrafficMonitor also creates tooltip and menu windows on hover. Only its
+    // taskbar dialog reserves space.
+    let mut class_name = [0u16; 64];
+    let length = GetClassNameW(window, class_name.as_mut_ptr(), class_name.len() as i32);
+    if String::from_utf16_lossy(&class_name[..length.max(0) as usize]) != "#32770" {
+        return 1;
+    }
     let mut rect: RECT = zeroed();
     if IsWindowVisible(window) == 0 || GetWindowRect(window, &mut rect) == 0
         || rect.left <= space.left || rect.left >= space.right
         || rect.right <= rect.left || rect.right - rect.left > (space.bar.right - space.bar.left) / 2
         || rect.bottom <= rect.top
+        || rect.top < space.bar.top - 4 || rect.bottom > space.bar.bottom + 4
         || rect.bottom.min(space.bar.bottom) - rect.top.max(space.bar.top) < (space.bar.bottom - space.bar.top) / 2
         || space.traffic_bounds.is_some_and(|(_, previous)| previous.left >= rect.left)
     {
