@@ -151,7 +151,14 @@ impl Tooltip {
 
     pub unsafe fn poll(&mut self) {
         let mut point = POINT { x: 0, y: 0 };
-        let over = GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.owner;
+        let mut bounds: RECT = zeroed();
+        let over = GetCursorPos(&mut point) != 0 && GetWindowRect(self.owner, &mut bounds) != 0
+            && point.x >= bounds.left && point.x < bounds.right && point.y >= bounds.top && point.y < bounds.bottom
+            && {
+                let hit = WindowFromPoint(point);
+                let taskbar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+                hit == self.owner || hit == taskbar || (!taskbar.is_null() && IsChild(taskbar, hit) != 0)
+            };
         if !over {
             self.hide();
             self.animate();
@@ -164,8 +171,6 @@ impl Tooltip {
             return;
         }
         if entered.elapsed() < Duration::from_millis(600) { return; }
-        let mut bounds: RECT = zeroed();
-        if GetWindowRect(self.owner, &mut bounds) == 0 { return; }
         let s = |n| n * GetDpiForWindow(self.owner).max(96) as i32 / 96;
         let width = s(370);
         let height = s(if self.data.usage.status.is_some() { 270 } else { 240 });
