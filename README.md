@@ -12,6 +12,8 @@ The transparent indicator shows remaining usage and time until reset for **5 Hou
 
 The indicator is positioned near the right edge of the primary taskbar. Its width follows the displayed text. Windows does not reserve space for it, so adjust **Right spacing (px)** in the **Display** tab if it overlaps other items. Enter 0–240 pixels at 100% scaling and select **Apply** to preview the spacing. The hover card uses English labels and names with a 24-hour clock by default, such as Friday, 1 January 2027 · 20:17. It fades in and out. Select **Exit** from the context menu to close it.
 
+The indicator attaches to the primary Explorer taskbar when Windows permits it. If attachment fails, it falls back to a topmost window. Windows shell updates can affect this behavior.
+
 Use **Settings → Date and time** to customize the date order, month and weekday names, numeric separators, year display, 12/24-hour clock, precision, time zone, and leading zeros. The live preview shows midnight using the selected format. Select **Apply** to save changes.
 
 Settings are grouped into **Appearance** and **Display** tabs. **Apply** saves and previews changes while keeping Settings open. **OK** saves and closes the window. **Cancel** discards edits made since the last save or apply.
@@ -30,6 +32,8 @@ Install the Rust Windows toolchain, then run from the repository root.
 cargo test --locked
 cargo build --release --locked
 ```
+
+GNU Windows builds also require `windres` on PATH. MSVC builds use the Windows linker to embed the application manifest.
 
 To build the installer with Inno Setup, run
 
