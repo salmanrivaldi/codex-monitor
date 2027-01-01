@@ -1,11 +1,65 @@
-use std::{mem::zeroed, ptr::null_mut};
+use std::{cell::RefCell, mem::zeroed, ptr::null_mut};
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT, SIZE},
+    Foundation::{HWND, RECT, SIZE},
     Graphics::Gdi::*,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
 
 use crate::{percent, time_left, wide, App, usage::Period};
+
+struct Frame {
+    width: i32,
+    height: i32,
+    source: Vec<u32>,
+    pixels: Vec<u32>,
+}
+
+thread_local! {
+    static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
+}
+
+unsafe fn present(window: HWND, width: i32, height: i32, pixels: Vec<u32>, light: bool) {
+    let unchanged = FRAME.with(|frame| frame.borrow().as_ref()
+        .is_some_and(|f| f.width == width && f.height == height && f.source == pixels));
+    if unchanged { return; }
+    let background = if light { 240 } else { 32 };
+    let source = pixels;
+    let pixels = source.iter().copied().map(|p| {
+        let alpha = p >> 24;
+        if alpha == 0 { return 0xff010101; }
+        let rest = background * (255 - alpha) / 255;
+        let r = (((p >> 16) & 255) + rest).min(255);
+        let g = (((p >> 8) & 255) + rest).min(255);
+        let b = ((p & 255) + rest).min(255);
+        0xff000000 | (r << 16) | (g << 8) | b
+    }).collect();
+    FRAME.with(|frame| *frame.borrow_mut() = Some(Frame { width, height, source, pixels }));
+    repaint(window);
+}
+
+pub unsafe fn repaint(window: HWND) {
+    InvalidateRect(window, null_mut(), 0);
+    UpdateWindow(window);
+}
+
+pub unsafe fn paint(window: HWND) {
+    let mut ps: PAINTSTRUCT = zeroed();
+    let dc = BeginPaint(window, &mut ps);
+    FRAME.with(|frame| {
+        if let Some(frame) = frame.borrow().as_ref() {
+            let mut info: BITMAPINFO = zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = frame.width;
+            info.bmiHeader.biHeight = -frame.height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            StretchDIBits(dc, 0, 0, frame.width, frame.height, 0, 0, frame.width, frame.height,
+                frame.pixels.as_ptr() as _, &info, DIB_RGB_COLORS, SRCCOPY);
+        }
+    });
+    EndPaint(window, &ps);
+}
 
 fn segments(label: &str, period: Period, normal: u32) -> [(String, u32); 3] {
     let status = match period.remaining {
@@ -80,8 +134,8 @@ pub unsafe fn refresh(window: HWND, app: &App) {
     SetTextColor(dc, 0x00FFFFFF);
     let count = (width * height) as usize;
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, count);
-    // A near-transparent background also makes the empty space clickable.
-    let mut output = vec![0x01000000u32; count];
+    // The text mask also defines the transparent window shape.
+    let mut output = vec![0u32; count];
     let normal = if app.settings.light { 0x29303A } else { 0xF2F5F7 };
     for (index, (label, period)) in [("5 Hour", app.usage.five_hour), ("Weekly", app.usage.weekly)].into_iter().enumerate() {
         let mut x = 4 * dpi / 96;
@@ -106,13 +160,7 @@ pub unsafe fn refresh(window: HWND, app: &App) {
             x += extent.cx;
         }
     }
-    pixels.copy_from_slice(&output);
-    let destination = POINT { x: bounds.left, y: bounds.top };
-    let size = SIZE { cx: width, cy: height };
-    let source = POINT { x: 0, y: 0 };
-    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0,
-        SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    UpdateLayeredWindow(window, screen, &destination, &size, dc, &source, 0, &blend, ULW_ALPHA);
+    present(window, width, height, output, app.settings.light);
     SelectObject(dc, old_font);
     SelectObject(dc, old_bitmap);
     DeleteObject(font);
