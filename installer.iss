@@ -31,8 +31,5 @@ Name: "{userprograms}\Codex Taskbar"; Filename: "{app}\codex-taskbar.exe"
 Name: "{userprograms}\Codex Taskbar Settings"; Filename: "{app}\codex-taskbar.exe"; Parameters: "--settings"
 Name: "{userstartup}\Codex Taskbar"; Filename: "{app}\codex-taskbar.exe"; Tasks: startup
 
-[InstallDelete]
-Type: files; Name: "{userprograms}\Pengaturan Codex Taskbar.lnk"
-
 [Run]
 Filename: "{app}\codex-taskbar.exe"; Description: "Launch Codex Taskbar"; Flags: nowait postinstall skipifsilent
