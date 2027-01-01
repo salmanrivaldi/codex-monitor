@@ -1,4 +1,4 @@
-use std::{mem::zeroed, ptr::{null, null_mut}, time::{Duration, Instant}};
+use std::{mem::zeroed, ptr::{null, null_mut}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::{Gdi::*, Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE}},
@@ -33,12 +33,16 @@ unsafe fn text(dc: HDC, value: &str, rect: RECT, size: i32, weight: i32, ink: u3
 
 unsafe fn paint(window: HWND, usage: &Usage) {
     let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(window, &mut ps);
+    let target = BeginPaint(window, &mut ps);
     let dpi = GetDpiForWindow(window).max(96) as i32;
     let s = |n| n * dpi / 96;
     let rect = |l, t, r, b| RECT { left: s(l), top: s(t), right: s(r), bottom: s(b) };
     let mut client: RECT = zeroed();
     GetClientRect(window, &mut client);
+    let buffer = CreateCompatibleDC(target);
+    let bitmap = CreateCompatibleBitmap(target, client.right.max(1), client.bottom.max(1));
+    let previous = if !buffer.is_null() && !bitmap.is_null() { SelectObject(buffer, bitmap) } else { std::ptr::null_mut() };
+    let dc = if previous.is_null() { target } else { buffer };
     let height = client.bottom.max(1);
     for y in 0..height {
         let blend = |a: u32, b: u32| (a * (height - y) as u32 + b * y as u32) / height as u32;
@@ -72,6 +76,12 @@ unsafe fn paint(window: HWND, usage: &Usage) {
     if let Some(status) = usage.status {
         text(dc, status, rect(18, 239, 354, 260), s(11), 400, 0xFFC45A, DT_LEFT);
     }
+    if dc == buffer && !buffer.is_null() {
+        BitBlt(target, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+    }
+    if !bitmap.is_null() { DeleteObject(bitmap); }
+    if !buffer.is_null() { DeleteDC(buffer); }
     EndPaint(window, &ps);
 }
 
@@ -94,6 +104,10 @@ pub struct Tooltip {
     usage: Box<Usage>,
     entered: Option<Instant>,
     visible: bool,
+    fading_in: bool,
+    alpha: f64,
+    last_tick: Instant,
+    minute: u64,
 }
 
 impl Tooltip {
@@ -103,31 +117,47 @@ impl Tooltip {
         let class = WNDCLASSW { lpfnWndProc: Some(tooltip_proc), hInstance: instance,
             lpszClassName: class_name.as_ptr(), ..zeroed() };
         RegisterClassW(&class);
-        let window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        let window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class_name.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, owner, null_mut(), instance, null());
         if window.is_null() { return None; }
         let no_border = DWMWA_COLOR_NONE;
         DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR as u32,
             &no_border as *const u32 as _, size_of::<u32>() as u32);
+        SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
         let mut usage = Box::new(Usage::default());
         SetWindowLongPtrW(window, GWLP_USERDATA, (&mut *usage as *mut Usage) as isize);
-        Some(Self { window, owner, usage, entered: None, visible: false })
+        Some(Self { window, owner, usage, entered: None, visible: false, fading_in: false,
+            alpha: 0.0, last_tick: Instant::now(), minute: 0 })
     }
 
     pub unsafe fn update(&mut self, usage: &Usage) {
-        if self.usage.status.is_some() != usage.status.is_some() { self.hide(); }
+        let resized = self.usage.status.is_some() != usage.status.is_some();
+        if resized { self.hide(); }
+        let minute = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 60;
+        let changed = self.usage.five_hour != usage.five_hour || self.usage.weekly != usage.weekly
+            || self.usage.status != usage.status || self.minute != minute;
+        self.minute = minute;
         self.usage.five_hour = usage.five_hour;
         self.usage.weekly = usage.weekly;
         self.usage.status = usage.status;
-        if self.visible { InvalidateRect(self.window, null(), 0); }
+        if self.visible && changed { InvalidateRect(self.window, null(), 0); }
     }
 
     pub unsafe fn poll(&mut self) {
         let mut point = POINT { x: 0, y: 0 };
         let over = GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.owner;
-        if !over { self.hide(); return; }
+        if !over {
+            self.hide();
+            self.animate();
+            return;
+        }
         let entered = *self.entered.get_or_insert_with(Instant::now);
-        if self.visible || entered.elapsed() < Duration::from_millis(600) { return; }
+        if self.visible {
+            self.fading_in = true;
+            self.animate();
+            return;
+        }
+        if entered.elapsed() < Duration::from_millis(600) { return; }
         let mut bounds: RECT = zeroed();
         if GetWindowRect(self.owner, &mut bounds) == 0 { return; }
         let s = |n| n * GetDpiForWindow(self.owner).max(96) as i32 / 96;
@@ -141,24 +171,37 @@ impl Tooltip {
         let y = (bounds.top - height - s(8)).max(info.rcWork.top);
         let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, s(20), s(20));
         if SetWindowRgn(self.window, region, 0) == 0 { DeleteObject(region); }
+        SetLayeredWindowAttributes(self.window, 0, 0, LWA_ALPHA);
         SetWindowPos(self.window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        InvalidateRect(self.window, null(), 0);
+        RedrawWindow(self.window, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
         self.visible = true;
+        self.fading_in = true;
+        self.alpha = 0.0;
+        self.last_tick = Instant::now();
     }
 
     pub unsafe fn hide(&mut self) {
         self.entered = None;
-        if self.visible {
-            let mut bounds: RECT = zeroed();
-            let have_bounds = GetWindowRect(self.window, &mut bounds) != 0;
+        self.fading_in = false;
+    }
+
+    unsafe fn animate(&mut self) {
+        if !self.visible { return; }
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_tick).as_secs_f64().min(0.05);
+        self.last_tick = now;
+        let previous = self.alpha;
+        if self.fading_in {
+            self.alpha = (self.alpha + elapsed / 0.18).min(1.0);
+        } else {
+            self.alpha = (self.alpha - elapsed / 0.14).max(0.0);
+        }
+        if self.alpha != previous {
+            SetLayeredWindowAttributes(self.window, 0, (self.alpha * 255.0).round() as u8, LWA_ALPHA);
+        }
+        if self.alpha <= 0.0 && !self.fading_in {
             ShowWindow(self.window, SW_HIDE);
             self.visible = false;
-            if have_bounds {
-                let desktop = GetDesktopWindow();
-                MapWindowPoints(null_mut(), desktop, &mut bounds as *mut RECT as *mut POINT, 2);
-                RedrawWindow(desktop, &bounds, null_mut(),
-                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
-            }
         }
     }
 
