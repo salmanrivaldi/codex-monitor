@@ -214,6 +214,16 @@ pub unsafe fn open(owner: HWND) {
         show_error(owner, GetLastError());
         return;
     }
+    let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut bounds: RECT = std::mem::zeroed();
+    if GetMonitorInfoW(monitor, &mut info) != 0 && GetWindowRect(window, &mut bounds) != 0 {
+        let work = info.rcWork;
+        let x = work.left + (work.right - work.left - (bounds.right - bounds.left)) / 2;
+        let y = work.top + (work.bottom - work.top - (bounds.bottom - bounds.top)) / 2;
+        SetWindowPos(window, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     let control = |class: &str, title: &str, style, id, x, y, width, height| {
         let control = CreateWindowExW(0, wide(class).as_ptr(), wide(title).as_ptr(),
             WS_CHILD | WS_VISIBLE | style, scale(x), scale(y), scale(width), scale(height),
