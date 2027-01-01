@@ -5,7 +5,7 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{
-    HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
+    Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
 }};
 
 use crate::{wide, APP};
@@ -18,6 +18,24 @@ const SAVE: usize = 104;
 const RESET: usize = 105;
 const CANCEL: usize = 106;
 const WEIGHT: usize = 107;
+const APPLY: usize = 108;
+const TABS: usize = 109;
+const SIZE_LABEL: usize = 201;
+const SIZE_HINT: usize = 202;
+const WEIGHT_LABEL: usize = 203;
+const THEME_LABEL: usize = 204;
+const OFFSET_LABEL: usize = 205;
+const DISPLAY_HINT: usize = 206;
+
+unsafe fn show_tab(window: HWND, display: bool) {
+    for id in [SIZE, SIZE_LABEL, SIZE_HINT, WEIGHT, WEIGHT_LABEL, THEME, THEME_LABEL] {
+        ShowWindow(GetDlgItem(window, id as i32), if display { SW_HIDE } else { SW_SHOW });
+    }
+    for id in [OFFSET, OFFSET_LABEL, DISPLAY_HINT] {
+        ShowWindow(GetDlgItem(window, id as i32), if display { SW_SHOW } else { SW_HIDE });
+    }
+    InvalidateRect(window, null(), 1);
+}
 
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -89,6 +107,15 @@ unsafe fn choice(window: HWND, id: usize) -> usize {
 }
 
 unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_NOTIFY && l != 0 {
+        let notification = &*(l as *const NMHDR);
+        if notification.idFrom == TABS && notification.code == TCN_SELCHANGE {
+            let tab = GetDlgItem(window, TABS as i32);
+            let selected = SendMessageW(tab, TCM_GETCURSEL, 0, 0);
+            show_tab(window, selected == 1);
+            return 0;
+        }
+    }
     if message == WM_ERASEBKGND {
         let mut area: RECT = std::mem::zeroed();
         GetClientRect(window, &mut area);
@@ -112,9 +139,17 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
     }
     if message == WM_COMMAND {
         match w & 0xffff {
-            SAVE => {
+            SAVE | APPLY => {
+                let close = w & 0xffff == SAVE;
+                let size = GetDlgItemInt(window, SIZE as i32, null_mut(), 0);
+                if !(10..=20).contains(&size) {
+                    MessageBoxW(window, wide("Enter a text size between 10 and 20 px.").as_ptr(),
+                        wide("Codex Monitor Settings").as_ptr(), MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(window, SIZE as i32));
+                    return 0;
+                }
                 let settings = Settings {
-                    size: GetDlgItemInt(window, SIZE as i32, null_mut(), 0).clamp(10, 20) as usize,
+                    size: size as usize,
                     position: choice(window, OFFSET),
                     light: choice(window, THEME) == 1,
                     weight: choice(window, WEIGHT),
@@ -132,7 +167,7 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
                 });
                 let owner = GetWindow(window, GW_OWNER);
                 PostMessageW(owner, WM_TIMER, 1, 0);
-                DestroyWindow(window);
+                if close { DestroyWindow(window); }
             }
             CANCEL => { DestroyWindow(window); }
             RESET => {
@@ -156,6 +191,8 @@ pub unsafe fn open(owner: HWND) {
         return;
     }
     let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
+    let controls = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_TAB_CLASSES };
+    InitCommonControlsEx(&controls);
     let class = WNDCLASSW {
         lpfnWndProc: Some(settings_proc),
         hInstance: instance,
@@ -188,21 +225,27 @@ pub unsafe fn open(owner: HWND) {
     let heading_font = CreateFontW(-scale(19), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
     SendMessageW(heading, WM_SETFONT, heading_font as WPARAM, 1);
     SetPropW(window, wide("CodexMonitorHeadingFont").as_ptr(), heading_font);
-    control("STATIC", "Customize the taskbar indicator.", 0, 0, 22, 42, 370, 22);
-    control("STATIC", "Text size (px)", 0, 0, 22, 76, 160, 24);
+    control("STATIC", "Configure the taskbar indicator.", 0, 0, 22, 42, 400, 22);
+    let tabs = control("SysTabControl32", "", WS_TABSTOP, TABS, 18, 70, 410, 190);
+    for (index, name) in ["Appearance", "Display"].into_iter().enumerate() {
+        let mut name = wide(name);
+        let item = TCITEMW { mask: TCIF_TEXT, pszText: name.as_mut_ptr(), ..std::mem::zeroed() };
+        SendMessageW(tabs, TCM_INSERTITEMW, index, &item as *const TCITEMW as LPARAM);
+    }
+    SetWindowPos(tabs, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    control("STATIC", "Text size (px)", 0, SIZE_LABEL, 34, 112, 145, 24);
     let size_edit = control("EDIT", "", WS_BORDER | WS_TABSTOP | ES_NUMBER as u32 | ES_AUTOHSCROLL as u32,
-        SIZE, 188, 72, 90, 27);
+        SIZE, 188, 108, 90, 27);
     SendMessageW(size_edit, 0x00C5, 2, 0); // EM_LIMITTEXT
     SetDlgItemInt(window, SIZE as i32, settings.size as u32, 0);
-    control("STATIC", "10–20 px", 0, 0, 288, 76, 80, 24);
-    for (index, (label, id, options, selected)) in [
-        ("Right offset", OFFSET,
-            &["Default", "48 px", "96 px", "144 px", "192 px", "240 px"][..], settings.position),
-        ("Text background tone", THEME, &["Dark taskbar", "Light taskbar"][..], usize::from(settings.light)),
-        ("Text weight", WEIGHT, &["Regular", "Medium", "Bold"][..], settings.weight),
-    ].into_iter().enumerate() {
-        let y = 112 + index as i32 * 43;
-        control("STATIC", label, 0, 0, 22, y + 4, 160, 24);
+    control("STATIC", "10–20 px", 0, SIZE_HINT, 288, 112, 80, 24);
+    for (label, label_id, id, options, selected, y) in [
+        ("Text weight", WEIGHT_LABEL, WEIGHT, &["Regular", "Medium", "Bold"][..], settings.weight, 148),
+        ("Text tone", THEME_LABEL, THEME, &["Dark taskbar", "Light taskbar"][..], usize::from(settings.light), 184),
+        ("Right offset", OFFSET_LABEL, OFFSET,
+            &["Default", "48 px", "96 px", "144 px", "192 px", "240 px"][..], settings.position, 112),
+    ] {
+        control("STATIC", label, 0, label_id, 34, y + 4, 145, 24);
         let combo = control("COMBOBOX", "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
             id, 188, y, 230, 160);
         for option in options {
@@ -210,9 +253,12 @@ pub unsafe fn open(owner: HWND) {
         }
         set_choice(window, id, selected);
     }
-    control("BUTTON", "Restore defaults", WS_TABSTOP, RESET, 22, 274, 130, 32);
-    control("BUTTON", "Cancel", WS_TABSTOP, CANCEL, 232, 274, 84, 32);
-    control("BUTTON", "Save", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 326, 274, 92, 32);
+    control("STATIC", "Adjust the distance from the right edge.", 0, DISPLAY_HINT, 34, 152, 360, 24);
+    show_tab(window, false);
+    control("BUTTON", "Defaults", WS_TABSTOP, RESET, 22, 274, 94, 32);
+    control("BUTTON", "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 150, 274, 80, 32);
+    control("BUTTON", "Cancel", WS_TABSTOP, CANCEL, 240, 274, 80, 32);
+    control("BUTTON", "Apply", WS_TABSTOP, APPLY, 330, 274, 88, 32);
     ShowWindow(window, SW_SHOWNORMAL);
     SetForegroundWindow(window);
     SetFocus(GetDlgItem(window, SIZE as i32));
