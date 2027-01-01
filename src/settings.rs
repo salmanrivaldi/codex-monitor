@@ -47,7 +47,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { size: 13, position: 0, light: false, weight: 1 }
+        Self { size: 9, position: 0, light: false, weight: 2 }
     }
 }
 
@@ -61,13 +61,14 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let Some(data) = data else { return Self::default() };
         Self {
-            size: match data["fontSize"].as_u64() {
-                Some(size) => size.clamp(10, 20) as usize,
-                None => [13, 15, 17][data["size"].as_u64().unwrap_or(0).min(2) as usize],
-            },
+            size: data["fontPoints"].as_u64().unwrap_or(9).clamp(7, 15) as usize,
             position: data["position"].as_u64().unwrap_or(0).min(5) as usize,
             light: data["light"].as_bool().unwrap_or(false),
-            weight: data["weight"].as_u64().unwrap_or(1).min(2) as usize,
+            weight: if data["fontPoints"].is_number() {
+                data["weight"].as_u64().unwrap_or(2).min(2) as usize
+            } else {
+                2
+            },
         }
     }
 
@@ -76,13 +77,13 @@ impl Settings {
         fs::create_dir_all(path.parent().unwrap())?;
         let temporary = path.with_extension("tmp");
         fs::write(&temporary, json!({
-            "fontSize": self.size, "position": self.position, "light": self.light, "weight": self.weight
+            "fontPoints": self.size, "position": self.position, "light": self.light, "weight": self.weight
         }).to_string())?;
         fs::rename(temporary, path)
     }
 
     pub fn overlay_width(self) -> i32 {
-        195 * self.size as i32 / 13
+        195 * self.size as i32 / 9
     }
 
     pub fn font_size(self) -> i32 {
@@ -142,8 +143,8 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
             SAVE | APPLY => {
                 let close = w & 0xffff == SAVE;
                 let size = GetDlgItemInt(window, SIZE as i32, null_mut(), 0);
-                if !(10..=20).contains(&size) {
-                    MessageBoxW(window, wide("Enter a text size between 10 and 20 px.").as_ptr(),
+                if !(7..=15).contains(&size) {
+                    MessageBoxW(window, wide("Enter a text size between 7 and 15 pt.").as_ptr(),
                         wide("Codex Monitor Settings").as_ptr(), MB_OK | MB_ICONWARNING);
                     SetFocus(GetDlgItem(window, SIZE as i32));
                     return 0;
@@ -171,10 +172,10 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
             }
             CANCEL => { DestroyWindow(window); }
             RESET => {
-                SetDlgItemInt(window, SIZE as i32, 13, 0);
+                SetDlgItemInt(window, SIZE as i32, 9, 0);
                 set_choice(window, OFFSET, 0);
                 set_choice(window, THEME, 0);
-                set_choice(window, WEIGHT, 1);
+                set_choice(window, WEIGHT, 2);
             }
             _ => return DefWindowProcW(window, message, w, l),
         }
@@ -233,12 +234,12 @@ pub unsafe fn open(owner: HWND) {
         SendMessageW(tabs, TCM_INSERTITEMW, index, &item as *const TCITEMW as LPARAM);
     }
     SetWindowPos(tabs, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    control("STATIC", "Text size (px)", 0, SIZE_LABEL, 34, 112, 145, 24);
+    control("STATIC", "Text size (pt)", 0, SIZE_LABEL, 34, 112, 145, 24);
     let size_edit = control("EDIT", "", WS_BORDER | WS_TABSTOP | ES_NUMBER as u32 | ES_AUTOHSCROLL as u32,
         SIZE, 188, 108, 90, 27);
     SendMessageW(size_edit, 0x00C5, 2, 0); // EM_LIMITTEXT
     SetDlgItemInt(window, SIZE as i32, settings.size as u32, 0);
-    control("STATIC", "10–20 px", 0, SIZE_HINT, 288, 112, 80, 24);
+    control("STATIC", "7–15 pt", 0, SIZE_HINT, 288, 112, 80, 24);
     for (label, label_id, id, options, selected, y) in [
         ("Text weight", WEIGHT_LABEL, WEIGHT, &["Regular", "Medium", "Bold"][..], settings.weight, 148),
         ("Text tone", THEME_LABEL, THEME, &["Dark taskbar", "Light taskbar"][..], usize::from(settings.light), 184),
