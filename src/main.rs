@@ -79,12 +79,12 @@ fn reset_at(period: Period) -> String {
         {
             return "—".into();
         }
-        let day = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"]
+        let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
             .get(local.wDayOfWeek as usize).unwrap_or(&"");
-        let month = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus",
-            "September", "Oktober", "November", "Desember"]
+        let month = ["January", "February", "March", "April", "May", "June", "July", "August",
+            "September", "October", "November", "December"]
             .get(local.wMonth.saturating_sub(1) as usize).unwrap_or(&"");
-        format!("{day}, {} {month} {} · {:02}:{:02}",
+        format!("{day}, {} {month} {} · {:02}.{:02}",
             local.wDay, local.wYear, local.wHour, local.wMinute)
     }
 }
@@ -261,7 +261,7 @@ fn main() {
 
         std::thread::spawn(move || usage::run(send));
         SetTimer(window, 1, 1_000, None);
-        SetTimer(window, 2, 100, None);
+        SetTimer(window, 2, 16, None);
         SendMessageW(window, WM_TIMER, 1, 0);
         if show_settings {
             settings::open(window);
