@@ -19,12 +19,18 @@ const RESET: usize = 105;
 const CANCEL: usize = 106;
 const WEIGHT: usize = 107;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Settings {
     pub size: usize,
     pub position: usize,
     pub light: bool,
     pub weight: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { size: 13, position: 0, light: false, weight: 1 }
+    }
 }
 
 impl Settings {
@@ -37,7 +43,10 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let Some(data) = data else { return Self::default() };
         Self {
-            size: data["size"].as_u64().unwrap_or(0).min(2) as usize,
+            size: match data["fontSize"].as_u64() {
+                Some(size) => size.clamp(10, 20) as usize,
+                None => [13, 15, 17][data["size"].as_u64().unwrap_or(0).min(2) as usize],
+            },
             position: data["position"].as_u64().unwrap_or(0).min(5) as usize,
             light: data["light"].as_bool().unwrap_or(false),
             weight: data["weight"].as_u64().unwrap_or(1).min(2) as usize,
@@ -49,17 +58,17 @@ impl Settings {
         fs::create_dir_all(path.parent().unwrap())?;
         let temporary = path.with_extension("tmp");
         fs::write(&temporary, json!({
-            "size": self.size, "position": self.position, "light": self.light, "weight": self.weight
+            "fontSize": self.size, "position": self.position, "light": self.light, "weight": self.weight
         }).to_string())?;
         fs::rename(temporary, path)
     }
 
     pub fn overlay_width(self) -> i32 {
-        [195, 215, 240][self.size]
+        195 * self.size as i32 / 13
     }
 
     pub fn font_size(self) -> i32 {
-        [13, 15, 17][self.size]
+        self.size as i32
     }
 
     pub fn offset(self) -> i32 {
@@ -80,18 +89,39 @@ unsafe fn choice(window: HWND, id: usize) -> usize {
 }
 
 unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_ERASEBKGND {
+        let mut area: RECT = std::mem::zeroed();
+        GetClientRect(window, &mut area);
+        let brush = CreateSolidBrush(0x00F8F6F3);
+        FillRect(w as HDC, &area, brush);
+        DeleteObject(brush);
+        area.top = area.bottom - 52;
+        let brush = CreateSolidBrush(0x00EEEBE7);
+        FillRect(w as HDC, &area, brush);
+        DeleteObject(brush);
+        return 1;
+    }
+    if message == WM_CTLCOLORSTATIC {
+        SetBkMode(w as HDC, TRANSPARENT as i32);
+        SetTextColor(w as HDC, 0x003A3029);
+        return GetStockObject(NULL_BRUSH) as LRESULT;
+    }
+    if message == WM_DESTROY {
+        let font = RemovePropW(window, wide("CodexMonitorHeadingFont").as_ptr());
+        if !font.is_null() { DeleteObject(font); }
+    }
     if message == WM_COMMAND {
         match w & 0xffff {
             SAVE => {
                 let settings = Settings {
-                    size: choice(window, SIZE),
+                    size: GetDlgItemInt(window, SIZE as i32, null_mut(), 0).clamp(10, 20) as usize,
                     position: choice(window, OFFSET),
                     light: choice(window, THEME) == 1,
                     weight: choice(window, WEIGHT),
                 };
                 if settings.save().is_err() {
                     MessageBoxW(window, wide("Could not save settings.").as_ptr(),
-                        wide("Codex Taskbar Settings").as_ptr(), MB_OK | MB_ICONERROR);
+                        wide("Codex Monitor Settings").as_ptr(), MB_OK | MB_ICONERROR);
                     return 0;
                 }
                 APP.with(|state| {
@@ -106,7 +136,7 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
             }
             CANCEL => { DestroyWindow(window); }
             RESET => {
-                set_choice(window, SIZE, 0);
+                SetDlgItemInt(window, SIZE as i32, 13, 0);
                 set_choice(window, OFFSET, 0);
                 set_choice(window, THEME, 0);
                 set_choice(window, WEIGHT, 1);
@@ -119,7 +149,7 @@ unsafe extern "system" fn settings_proc(window: HWND, message: u32, w: WPARAM, l
 }
 
 pub unsafe fn open(owner: HWND) {
-    let class_name = wide("CodexTaskbarSettings");
+    let class_name = wide("CodexMonitorSettings");
     let current = FindWindowW(class_name.as_ptr(), null());
     if !current.is_null() {
         SetForegroundWindow(current);
@@ -139,9 +169,9 @@ pub unsafe fn open(owner: HWND) {
         return;
     }
     let scale = |n| n * GetDpiForWindow(owner).max(96) as i32 / 96;
-    let window = CreateWindowExW(WS_EX_CONTROLPARENT, class_name.as_ptr(), wide("Codex Taskbar Settings").as_ptr(),
+    let window = CreateWindowExW(WS_EX_CONTROLPARENT, class_name.as_ptr(), wide("Codex Monitor Settings").as_ptr(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT,
-        scale(420), scale(300), owner, null_mut(), instance, null());
+        scale(460), scale(385), owner, null_mut(), instance, null());
     if window.is_null() {
         show_error(owner, GetLastError());
         return;
@@ -154,25 +184,35 @@ pub unsafe fn open(owner: HWND) {
         control
     };
     let settings = APP.with(|state| state.borrow().as_ref().unwrap().settings);
+    let heading = control("STATIC", "Monitor appearance", 0, 0, 22, 12, 350, 28);
+    let heading_font = CreateFontW(-scale(19), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    SendMessageW(heading, WM_SETFONT, heading_font as WPARAM, 1);
+    SetPropW(window, wide("CodexMonitorHeadingFont").as_ptr(), heading_font);
+    control("STATIC", "Customize the taskbar indicator.", 0, 0, 22, 42, 370, 22);
+    control("STATIC", "Text size (px)", 0, 0, 22, 76, 160, 24);
+    let size_edit = control("EDIT", "", WS_BORDER | WS_TABSTOP | ES_NUMBER as u32 | ES_AUTOHSCROLL as u32,
+        SIZE, 188, 72, 90, 27);
+    SendMessageW(size_edit, 0x00C5, 2, 0); // EM_LIMITTEXT
+    SetDlgItemInt(window, SIZE as i32, settings.size as u32, 0);
+    control("STATIC", "10–20 px", 0, 0, 288, 76, 80, 24);
     for (index, (label, id, options, selected)) in [
-        ("Indicator size", SIZE, &["Normal", "Large", "Extra large"][..], settings.size),
-        ("Left offset", OFFSET,
+        ("Right offset", OFFSET,
             &["Default", "48 px", "96 px", "144 px", "192 px", "240 px"][..], settings.position),
         ("Text background tone", THEME, &["Dark taskbar", "Light taskbar"][..], usize::from(settings.light)),
         ("Text weight", WEIGHT, &["Regular", "Medium", "Bold"][..], settings.weight),
     ].into_iter().enumerate() {
-        let y = 25 + index as i32 * 43;
-        control("STATIC", label, 0, 0, 18, y + 4, 145, 24);
+        let y = 112 + index as i32 * 43;
+        control("STATIC", label, 0, 0, 22, y + 4, 160, 24);
         let combo = control("COMBOBOX", "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
-            id, 166, y, 216, 160);
+            id, 188, y, 230, 160);
         for option in options {
             SendMessageW(combo, CB_ADDSTRING, 0, wide(option).as_ptr() as LPARAM);
         }
         set_choice(window, id, selected);
     }
-    control("BUTTON", "Default", WS_TABSTOP, RESET, 18, 209, 90, 30);
-    control("BUTTON", "Cancel", WS_TABSTOP, CANCEL, 190, 209, 90, 30);
-    control("BUTTON", "Save", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 292, 209, 90, 30);
+    control("BUTTON", "Restore defaults", WS_TABSTOP, RESET, 22, 274, 130, 32);
+    control("BUTTON", "Cancel", WS_TABSTOP, CANCEL, 232, 274, 84, 32);
+    control("BUTTON", "Save", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, SAVE, 326, 274, 92, 32);
     ShowWindow(window, SW_SHOWNORMAL);
     SetForegroundWindow(window);
     SetFocus(GetDlgItem(window, SIZE as i32));
@@ -180,5 +220,5 @@ pub unsafe fn open(owner: HWND) {
 
 unsafe fn show_error(owner: HWND, code: u32) {
     MessageBoxW(owner, wide(&format!("Could not open Settings (Windows error {code}).")).as_ptr(),
-        wide("Codex Taskbar").as_ptr(), MB_OK | MB_ICONERROR);
+        wide("Codex Monitor").as_ptr(), MB_OK | MB_ICONERROR);
 }
