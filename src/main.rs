@@ -112,7 +112,6 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     let dpi = GetDpiForWindow(taskbar).max(96) as i32;
     let scale = |n| n * dpi / 96;
     let width = scale(app.settings.overlay_width());
-    let height = (bar.bottom - bar.top - 4).min(scale(44));
     let tray = FindWindowExW(taskbar, null_mut(), wide("TrayNotifyWnd").as_ptr(), null());
     let mut tray_rect: RECT = zeroed();
     let tray_left = if !tray.is_null() && GetWindowRect(tray, &mut tray_rect) != 0
@@ -122,10 +121,13 @@ unsafe fn update_position(window: HWND, app: &mut App) {
     } else {
         bar.right - scale(250)
     };
-    let right_limit = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
+    let (right_limit, traffic_bounds) = taskbar::available_right(taskbar, bar, bar.left + scale(60), tray_left,
         width + scale(8 + app.settings.offset()));
     let x = (right_limit - width - scale(8 + app.settings.offset())).max(bar.left + scale(60));
-    let y = bar.top + (bar.bottom - bar.top - height) / 2;
+    let (y, height) = match traffic_bounds {
+        Some(rect) => (rect.top, rect.bottom - rect.top),
+        None => (bar.top, bar.bottom - bar.top),
+    };
     if x + width > right_limit || height < 22 {
         ShowWindow(window, SW_HIDE);
         app.positioned = None;
